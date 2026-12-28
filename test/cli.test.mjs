@@ -190,6 +190,13 @@ describe('found in review', { concurrency: 4 }, () => {
     assert.match(r.out, /nothing to check/);
   });
   const edit = [{ 'a.js': js('/^a+$/') }, { 'a.js': js('/^b+$/') }];
+  test('every JavaScript and TypeScript file ending is read', async () => {
+    const files = ['js', 'cjs', 'mjs', 'jsx', 'ts', 'cts', 'mts', 'tsx'].map((e) => `src/${e}.${e}`);
+    const all = (re) => Object.fromEntries(files.map((f) => [f, js(re)]));
+    const r = await run(all('/^\\d+$/'), all('/^\\d{2,}$/'));
+    assert.equal(r.code, 1);
+    assert.deepEqual(files.filter((f) => !r.out.includes(f)), []);
+  });
   test('works when reached through a link', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'matchpoint-test-'));
     dirs.push(dir);
