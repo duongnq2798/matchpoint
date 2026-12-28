@@ -14,6 +14,11 @@ const SKIP_FILE = /\.(?:min|bundle)\.[mc]?js$/i;
 const TEST_FILE = /(?:^|\/)(?:tests?|__tests__|specs?)\/|(?:^|\/)(?:tests?|conftest)\.\w+$|\.(?:test|spec)\.\w+$|(?:^|\/)test_[^/]*\.py$|_test\.\w+$/i;
 
 export const isTest = (path) => TEST_FILE.test(path);
+// Release scripts, documentation settings and packaging: rarely tested, so they never block a merge.
+const SUPPORT_FILE = /^(?:scripts|docs)\/|(?:^|\/)setup\.py$/;
+/** The level of a finding that blocks the merge in ordinary code. */
+const blocking = (regex) => (SUPPORT_FILE.test(regex.file) ? { level: 'warning', eased: true } : { level: 'error' });
+
 const readable = (path) => (JS_FILE.test(path) || PY_FILE.test(path)) && !isTest(path);
 export const isSkipped = (path) => readable(path) && (SKIP_DIR.test(path) || SKIP_FILE.test(path));
 export const isCode = (path) => readable(path) && !isSkipped(path);
@@ -168,8 +173,8 @@ export async function check({ files, testsChanged, budgetMs = 240_000, workers =
     let was = 0;
     for (const o of before) was = Math.max(was, RANK[(await slowness(o)).verdict]);
     const known = was >= RANK[after.verdict];
-    const level = after.verdict === 'hang' && !known ? 'error' : 'warning';
-    findings.push({ kind: after.verdict, level, known, regex: now, old: known ? pairedWith : null, attack: after.attack });
+    const level = after.verdict === 'hang' && !known ? blocking(now) : { level: 'warning' };
+    findings.push({ kind: after.verdict, ...level, known, regex: now, old: known ? pairedWith : null, attack: after.attack });
   };
   let sampled = 0;
   const jobs = [
@@ -178,7 +183,7 @@ export async function check({ files, testsChanged, budgetMs = 240_000, workers =
       if (r.skipped) skip(p.new.file, p.new.line, r.skipped);
       if (/^not a valid/.test(r.skipped)) return;
       if (r.skipped) return speed(p.new, [p.old], p.old);
-      if (r.lost.length + r.gained.length > 0) findings.push({ kind: 'match', level: testsChanged ? 'warning' : 'error', regex: p.new, old: p.old, ...r });
+      if (r.lost.length + r.gained.length > 0) findings.push({ kind: 'match', ...(testsChanged ? { level: 'warning' } : blocking(p.new)), regex: p.new, old: p.old, ...r });
       else if (r.span) findings.push({ kind: 'span', level: 'warning', regex: p.new, old: p.old, ...r });
       else if (r.groups.length > 0) findings.push({ kind: 'groups', level: 'notice', regex: p.new, old: p.old, ...r });
       else if (!r.complete) sampled += 1;

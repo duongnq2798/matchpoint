@@ -35,11 +35,11 @@ export function explain(f) {
   let title;
   switch (f.kind) {
     case 'match':
-      title = `This edit changes what the regex matches${f.level === 'error' ? ', and no test changed' : ''}`;
+      title = `This edit changes what the regex matches${f.level === 'error' || f.eased ? ', and no test changed' : ''}`;
       if (f.lost.length > 0) add('Matched before, not now', list(f.lost));
       if (f.gained.length > 0) add('Did not match before, does now', list(f.gained));
       say(
-        f.level === 'error'
+        f.level === 'error' || f.eased
           ? 'Fix: correct the regex, or if this change is intended, add a test that uses these strings.'
           : 'A test changed in this pull request. Check that it covers these strings.',
       );
@@ -68,6 +68,7 @@ export function explain(f) {
       add('Takes over 1 second with', attackText(f.attack));
       say('This matters only if someone else controls the text. If so, limit its length first.');
   }
+  if (f.eased) say('This is only a warning because the file is in scripts/ or docs/, or is a setup.py.');
   return { title, lines };
 }
 

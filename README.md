@@ -44,6 +44,7 @@ You don't need to change anything in the file. To report without blocking merges
 | A new or edited regex takes over 1 second on 2,000 characters or fewer | **Fail** |
 | A new or edited regex takes over 1 second only on longer text, up to 50,000 characters | Warning |
 | It was already that slow before | Warning |
+| Any failure above, in a top-level `scripts/` or `docs/` folder or in a `setup.py` | Warning |
 | The regex was removed, is built from a variable, or can't be read | Pass, listed as not checked |
 
 A failure means "look at this, or add a test". MatchPoint compares the regex itself. It can't see whether the code around it, such as a `.trim()`, makes up for the difference.

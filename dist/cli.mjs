@@ -67512,6 +67512,8 @@ var SKIP_DIR = /(?:^|\/)(?:node_modules|vendor|third_party|dist|\.venv|venv|site
 var SKIP_FILE = /\.(?:min|bundle)\.[mc]?js$/i;
 var TEST_FILE = /(?:^|\/)(?:tests?|__tests__|specs?)\/|(?:^|\/)(?:tests?|conftest)\.\w+$|\.(?:test|spec)\.\w+$|(?:^|\/)test_[^/]*\.py$|_test\.\w+$/i;
 var isTest = (path) => TEST_FILE.test(path);
+var SUPPORT_FILE = /^(?:scripts|docs)\/|(?:^|\/)setup\.py$/;
+var blocking = (regex) => SUPPORT_FILE.test(regex.file) ? { level: "warning", eased: true } : { level: "error" };
 var readable = (path) => (JS_FILE.test(path) || PY_FILE.test(path)) && !isTest(path);
 var isSkipped = (path) => readable(path) && (SKIP_DIR.test(path) || SKIP_FILE.test(path));
 var isCode = (path) => readable(path) && !isSkipped(path);
@@ -67642,8 +67644,8 @@ async function check({ files, testsChanged, budgetMs = 24e4, workers = 2 }) {
     let was = 0;
     for (const o of before) was = Math.max(was, RANK[(await slowness(o)).verdict]);
     const known = was >= RANK[after.verdict];
-    const level = after.verdict === "hang" && !known ? "error" : "warning";
-    findings.push({ kind: after.verdict, level, known, regex: now, old: known ? pairedWith : null, attack: after.attack });
+    const level = after.verdict === "hang" && !known ? blocking(now) : { level: "warning" };
+    findings.push({ kind: after.verdict, ...level, known, regex: now, old: known ? pairedWith : null, attack: after.attack });
   };
   let sampled = 0;
   const jobs = [
@@ -67652,7 +67654,7 @@ async function check({ files, testsChanged, budgetMs = 24e4, workers = 2 }) {
       if (r10.skipped) skip(p.new.file, p.new.line, r10.skipped);
       if (/^not a valid/.test(r10.skipped)) return;
       if (r10.skipped) return speed(p.new, [p.old], p.old);
-      if (r10.lost.length + r10.gained.length > 0) findings.push({ kind: "match", level: testsChanged ? "warning" : "error", regex: p.new, old: p.old, ...r10 });
+      if (r10.lost.length + r10.gained.length > 0) findings.push({ kind: "match", ...testsChanged ? { level: "warning" } : blocking(p.new), regex: p.new, old: p.old, ...r10 });
       else if (r10.span) findings.push({ kind: "span", level: "warning", regex: p.new, old: p.old, ...r10 });
       else if (r10.groups.length > 0) findings.push({ kind: "groups", level: "notice", regex: p.new, old: p.old, ...r10 });
       else if (!r10.complete) sampled += 1;
@@ -67716,11 +67718,11 @@ function explain(f) {
   let title;
   switch (f.kind) {
     case "match":
-      title = `This edit changes what the regex matches${f.level === "error" ? ", and no test changed" : ""}`;
+      title = `This edit changes what the regex matches${f.level === "error" || f.eased ? ", and no test changed" : ""}`;
       if (f.lost.length > 0) add("Matched before, not now", list(f.lost));
       if (f.gained.length > 0) add("Did not match before, does now", list(f.gained));
       say(
-        f.level === "error" ? "Fix: correct the regex, or if this change is intended, add a test that uses these strings." : "A test changed in this pull request. Check that it covers these strings."
+        f.level === "error" || f.eased ? "Fix: correct the regex, or if this change is intended, add a test that uses these strings." : "A test changed in this pull request. Check that it covers these strings."
       );
       break;
     case "span": {
@@ -67747,6 +67749,7 @@ function explain(f) {
       add("Takes over 1 second with", attackText(f.attack));
       say("This matters only if someone else controls the text. If so, limit its length first.");
   }
+  if (f.eased) say("This is only a warning because the file is in scripts/ or docs/, or is a setup.py.");
   return { title, lines };
 }
 var escapeText = (s) => s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");

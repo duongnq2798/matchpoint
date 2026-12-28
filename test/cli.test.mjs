@@ -160,6 +160,29 @@ describe('difficult input', { concurrency: 4 }, () => {
   });
 });
 
+describe('scripts, docs and setup.py only warn', { concurrency: 4 }, () => {
+  const py = (re) => `import re\nX = re.compile(r"${re}")\n`;
+  test('changed matches', async () => {
+    const r = await run(
+      { 'scripts/release.js': js('/^a+$/'), 'docs/conf.py': py('^a+$'), 'setup.py': py('^a+$') },
+      { 'scripts/release.js': js('/^b+$/'), 'docs/conf.py': py('^b+$'), 'setup.py': py('^b+$') },
+    );
+    assert.equal(r.code, 0, r.out);
+    assert.equal(r.notes.filter((n) => n.startsWith('::warning')).length, 3);
+    assert.doesNotMatch(r.out, /A test changed/);
+    assert.match(r.notes[0], /only a warning/);
+  });
+  test('a regex that can hang', async () => {
+    const r = await run({}, { 'scripts/x.js': js('/^(a+)+$/') });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.notes[0], /^::warning.*can hang/);
+  });
+  test('a scripts folder inside the source still fails', async () => {
+    const r = await run({ 'src/scripts/a.js': js('/^a+$/') }, { 'src/scripts/a.js': js('/^b+$/') });
+    assert.equal(r.code, 1, r.out);
+  });
+});
+
 describe('found in review', { concurrency: 4 }, () => {
   test('a repository without JavaScript or Python passes quietly', async () => {
     const r = await run({ 'main.go': 'package main\n' }, { 'main.go': 'package main // x\n', 'a.yml': 'x: 1\n' });
