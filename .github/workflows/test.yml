@@ -1,0 +1,37 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - run: npm ci
+      - run: npm test
+      - name: The bundle in dist/ matches the source
+        run: npm run build && git diff --exit-code
+  bundle-on-wolfi:
+    # The same system and packages as the check in check/regex.yaml, without node_modules.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: >-
+          docker run --rm -v "$PWD:/repo:ro" -w /repo -e MATCHPOINT_CLI=/repo/dist/cli.mjs
+          cgr.dev/chainguard/wolfi-base:latest
+          sh -c 'apk add --no-cache busybox git nodejs-24 python-3.13 && node --test test/cli.test.mjs'

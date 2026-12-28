@@ -201,6 +201,21 @@ describe('found in review', { concurrency: 4 }, () => {
     const r = await run(...edit, { submodule: 'lib/three.js' });
     assert.equal(r.code, 1, r.out);
   });
+  test('a file name that is not UTF-8', { skip: process.platform !== 'linux' && 'needs Linux file names' }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'matchpoint-test-'));
+    dirs.push(dir);
+    const git = (...a) => exec('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: dir });
+    const name = Buffer.concat([Buffer.from(`${dir}/caf`), Buffer.from([0xe9]), Buffer.from('.js')]);
+    await git('init', '-q');
+    for (const re of ['/^a+$/', '/^b+$/']) {
+      writeFileSync(name, js(re));
+      await git('add', '-A');
+      await git('commit', '-q', '-m', 'x');
+    }
+    const r = await exec(process.execPath, [CLI, '--base', 'HEAD^'], { cwd: dir }).then(() => ({ code: 0 }), (e) => e);
+    assert.equal(r.code, 1, r.stdout);
+    assert.match(r.stdout, /Matched before, not now/);
+  });
   test('Django tests.py counts as a test and is not checked itself', async () => {
     const r = await run({ 'app/v.py': 'import re\nX = re.compile(r"^a+$")\n' }, { 'app/v.py': 'import re\nX = re.compile(r"^b+$")\n', 'app/tests.py': 'import re\nY = re.compile(r"^(a+)+$")\n' });
     assert.equal(r.code, 0, r.out);
