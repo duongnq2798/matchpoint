@@ -8,7 +8,7 @@ let python;
 /** The Python command, or null when there is none. */
 export function findPython() {
   if (python !== undefined) return python;
-  const names = [process.env.MATCHPOINT_PYTHON, 'python3', 'python'].filter(Boolean);
+  const names = [process.env.MATCHPOINT_PYTHON, 'python3', 'python3.13', 'python'].filter(Boolean);
   python = names.find((n) => spawnSync(n, ['-I', '-c', 'import sys; sys.exit(sys.version_info < (3, 11))']).status === 0) ?? null;
   return python;
 }
