@@ -7,7 +7,7 @@ import { askPython, findPython, runAll } from './run.mjs';
 import { measureSlow, treeToJs } from './slow.mjs';
 import { jsTree } from './tree-js.mjs';
 
-export const JS_FILE = /\.(?:[mc]?[jt]s|[jt]sx)$/i;
+export const JS_FILE = /\.(?:[mc]?js|tsx?)$/i;
 export const PY_FILE = /\.py$/i;
 // `build` and `out` are only output folders at the top: `src/build/` is usually source code.
 const SKIP_DIR = /(?:^|\/)(?:node_modules|vendor|third_party|dist|\.venv|venv|site-packages)\/|^(?:build|out)\//;
