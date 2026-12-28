@@ -51,17 +51,18 @@ A failure means "look at this, or add a test". MatchPoint compares the regex its
 ## How it works
 
 1. `git diff` finds the changed files. A parser finds the regexes in both versions.
-2. Each edited regex is paired with the one it replaced. When it isn't clear which belongs to which, MatchPoint says so and doesn't guess.
+2. Each edited regex is paired with the one it replaced. When it isn't clear which belongs to which, both are listed as not compared.
 3. Both regexes are walked side by side, one character at a time, to find the shortest strings that only one of them matches. Generated samples cover the rest.
 4. Every string is run through both regexes in the real engine, Node or Python. Only differences seen there are reported.
 5. [`recheck`](https://github.com/makenowjust-labs/recheck) suggests a string that could make the regex hang. MatchPoint times it in a separate process that it can stop.
 
 ## Limits
 
-- "No difference found" does not prove that two regexes are equal. Backreferences and longer lookarounds are only sampled.
+- "No difference found" does not prove that two regexes are equal. Very large regexes, backreferences and longer lookarounds are only sampled, and the report counts them.
 - A test counts as changed when any test file is added or edited. MatchPoint can't tell whether it covers this regex.
 - It reads regexes written in full in the code, including `RegExp("...")` with fixed text. It doesn't see patterns kept as plain strings in a list or table and compiled later, patterns passed to `"text".match("...")` as strings, or regexes in `.vue`, `.svelte`, YAML or JSON files.
-- Test files, `node_modules`, `vendor`, `dist` and minified files are skipped.
+- Regexes in test files are not checked. Files in `node_modules`, `vendor`, `third_party`, `dist` or a virtual environment, in a top-level `build` or `out` folder, and minified or bundled files are not read; the report says how many there were. Files over 1 MB are listed as not checked.
+- When an item of a list is replaced by a different one at another position, MatchPoint treats it as one removed and one new, not as an edit.
 
 ## Development
 

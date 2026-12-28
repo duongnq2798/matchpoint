@@ -71,3 +71,32 @@ test('black 0a2560b9: the only regex of a variable pairs even when rewritten', (
   const r = pairRegexes([at('^black([^A-Z0-9._-]+.*)$', 'V')], [at('^black((?:\\s*(?:~=|==|!=|<=|>=|<|>|===)\\s*[A-Za-z0-9*+._-]+)(?:\\s*,\\s*(?:~=|==)\\s*[A-Z]+)*)\\s*$', 'V')]);
   assert.equal(r.pairs.length, 1);
 });
+
+test('list items: one removed and another added is not an edit', () => {
+  const r = pairRegexes([at('^\\/users\\/\\d+$', 'routes'), at('^\\/health$', 'routes')], [at('^\\/health$', 'routes'), at('^\\/orders\\/\\d+$', 'routes')]);
+  assert.equal(r.pairs.length, 0);
+});
+test('list items that moved and changed pair with their closest match', () => {
+  const r = pairRegexes([at('^customer-invoice-\\d+$', 'x'), at('^customer-receipt-\\d+$', 'x')], [at('^customer-receipt-[0-9]+$', 'x'), at('^customer-invoice-[0-9]+$', 'x')]);
+  assert.ok(r.pairs.every((p) => p.old.source.slice(0, 13) === p.new.source.slice(0, 13)));
+});
+test('hundreds of edited regexes pair quickly', () => {
+  const words = (i) => `^(?:${[1, 2, 3, 4, 5].map((k) => `bot${(i * 7919 * k) % 100003}`).join('|')})[a-z]*/\\d+(?:\\.\\d+)*$`;
+  const olds = Array.from({ length: 600 }, (_, i) => at(words(i), 'bots'));
+  const t = performance.now();
+  const flags = pairRegexes(olds, [...olds.map((o) => ({ ...o, flags: 'i' })), at('new', 'bots')]);
+  assert.equal(flags.pairs.length, 600);
+  pairRegexes(olds, [...olds.map((o) => ({ ...o, source: `${o.source}x?` })), at('new', 'bots')]);
+  assert.ok(performance.now() - t < 20000, `took ${performance.now() - t} ms`);
+});
+test('a constant that is shadowed or reassigned is not used', () => {
+  assert.equal(extractJs("const p = 'user:';\nexport function f(p) { return new RegExp(p); }", 'a.js').regexes.length, 0);
+  assert.equal(extractJs("const p = 'user:';\nexport const f = () => new RegExp(p);", 'a.js').regexes.length, 1);
+});
+test('large data files and TypeScript accessors are read', () => {
+  assert.equal(extractJs(`export const D = [${'7,'.repeat(300000)}];\nconst x = /a/;`, 'a.js').regexes.length, 1);
+  assert.equal(extractJs('class A { accessor x = /a/; }', 'a.ts').regexes.length, 1);
+});
+test('flag v and very large regexes', async () => {
+  assert.equal((await measureSlow(re('^(a+)+$', 'v'))).verdict, 'hang');
+});

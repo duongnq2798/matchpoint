@@ -1,29 +1,56 @@
 import { execFileSync } from 'node:child_process';
-import { check, isCode, isTest } from './check.mjs';
+import { check, isCode, isSkipped, isTest } from './check.mjs';
 import { render } from './report.mjs';
 
-const git = (args, encoding = 'utf8') => execFileSync('git', ['-c', 'core.quotepath=off', ...args], { encoding, maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] });
+const MAX_BYTES = 1_000_000;
+const git = (args, input) => execFileSync('git', args, { input, maxBuffer: 1 << 29, stdio: ['pipe', 'pipe', 'pipe'] });
 
-/** Changed files between two commits: [{status, path, oldPath, similarity}]. */
+/** Files (not links or submodules) changed between two commits: [{path, oldPath, before, after}], contents as ids. */
 function changes(base, head) {
-  const parts = git(['diff', '--name-status', '-z', '-M', '--no-ext-diff', base, head]).split('\0');
+  const parts = git(['diff', '--raw', '--no-abbrev', '-z', '-M', '--no-ext-diff', base, head]).toString('utf8').split('\0');
   const out = [];
   for (let i = 0; i < parts.length - 1; ) {
-    const status = parts[i];
-    if (/^[RC]/.test(status)) {
-      out.push({ status: status[0], similarity: Number(status.slice(1)), oldPath: parts[i + 1], path: parts[i + 2] });
-      i += 3;
-    } else {
-      out.push({ status, oldPath: parts[i + 1], path: parts[i + 1] });
-      i += 2;
-    }
+    const [oldMode, newMode, oldId, newId, status] = parts[i].slice(1).split(' ');
+    const moved = /^[RC]/.test(status);
+    const file = (mode, id) => (mode.startsWith('100') ? id : null);
+    out.push({ oldPath: parts[i + 1], path: parts[i + (moved ? 2 : 1)], before: file(oldMode, oldId), after: file(newMode, newId) });
+    i += moved ? 3 : 2;
   }
-  return out;
+  return out.filter((c) => c.before !== c.after);
 }
 
-const read = (rev, path) => git(['show', `${rev}:${path}`]);
+/** The text of each file id; `false` when it is too large to read. Ids work whatever the file is called. */
+function readAll(ids) {
+  const texts = new Map();
+  if (ids.length === 0) return texts;
+  const sizes = git(['cat-file', '--batch-check=%(objectname) %(objectsize)'], `${ids.join('\n')}\n`).toString().trim().split('\n');
+  const small = [];
+  for (const [id, size] of sizes.map((l) => l.split(' '))) {
+    if (Number(size) > MAX_BYTES) texts.set(id, false);
+    else small.push(id);
+  }
+  if (small.length === 0) return texts;
+  const all = git(['cat-file', '--batch'], `${small.join('\n')}\n`);
+  let at = 0;
+  for (const id of small) {
+    const start = all.indexOf(10, at) + 1;
+    const size = Number(all.toString('latin1', at, start - 1).split(' ')[2]);
+    texts.set(id, all.toString('utf8', start, start + size).replace(/^\ufeff/, ''));
+    at = start + size + 1;
+  }
+  return texts;
+}
 
-export async function main(argv = process.argv.slice(2), env = process.env) {
+/** Where the branch started, so later edits on the base branch are not reported as this one's. */
+function startOf(base, head) {
+  try {
+    return git(['merge-base', base, head]).toString().trim();
+  } catch {
+    return base;
+  }
+}
+
+async function main(argv = process.argv.slice(2), env = process.env) {
   const option = (name) => {
     const i = argv.indexOf(`--${name}`);
     return i >= 0 ? argv[i + 1] : undefined;
@@ -34,17 +61,16 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     console.log('MatchPoint: no base commit to compare with, so there is nothing to check.');
     return 0;
   }
-  const changed = changes(base, head);
-  const testsChanged = changed.some((c) => isTest(c.path) && c.status !== 'D' && c.similarity !== 100);
-  const files = changed
-    .filter((c) => c.similarity !== 100 && ['A', 'M', 'R', 'C', 'D'].includes(c.status))
-    .filter((c) => isCode(c.path) || (c.status !== 'A' && isCode(c.oldPath)))
-    .map((c) => ({
-      path: c.path,
-      before: c.status !== 'A' && isCode(c.oldPath) ? read(base, c.oldPath) : null,
-      after: c.status !== 'D' && isCode(c.path) ? read(head, c.path) : null,
-    }));
+  const changed = changes(startOf(base, head), head);
+  const testsChanged = changed.some((c) => c.after && isTest(c.path));
+  const wanted = changed
+    .map((c) => ({ path: c.path, before: isCode(c.oldPath) ? c.before : null, after: isCode(c.path) ? c.after : null }))
+    .filter((c) => c.before || c.after);
+  const texts = readAll([...new Set(wanted.flatMap((c) => [c.before, c.after]).filter(Boolean))]);
+  const text = (id) => (id === null ? null : texts.get(id));
+  const files = wanted.map((c) => ({ path: c.path, before: text(c.before), after: text(c.after) }));
   const result = await check({ files, testsChanged });
+  result.counts.notRead = changed.filter((c) => c.after && isSkipped(c.path)).length;
   if (argv.includes('--json')) {
     console.log(JSON.stringify({ ...result, testsChanged }));
     return result.findings.some((f) => f.level === 'error') ? 1 : 0;
@@ -55,13 +81,13 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   return failed ? 1 : 0;
 }
 
-if (process.argv[1] && import.meta.filename === process.argv[1]) {
-  main().then(
-    (code) => (process.exitCode = code),
-    (e) => {
-      console.log(`::error::MatchPoint itself failed, so this change was not checked: ${String(e.stderr || e.message).trim().replace(/[\r\n]+/g, ' ').slice(0, 500)}`);
-      console.error(e.stack);
-      process.exitCode = 2;
-    },
-  );
-}
+// Always runs: a test for "started directly" can be wrong behind a link, and would then pass silently.
+main().then(
+  (code) => (process.exitCode = code),
+  (e) => {
+    console.log(`::error::MatchPoint itself failed, so this change was not checked: ${String(e.stderr || e.message).trim().replace(/[\r\n]+/g, ' ').slice(0, 500)}`);
+    // Indented, so no line can start with `::` and be read as an annotation.
+    console.error(String(e.stack).replace(/^/gm, '  '));
+    process.exitCode = 2;
+  },
+);

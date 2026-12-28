@@ -52,22 +52,23 @@ function describe({ pumps, suffix }, string) {
 
 /**
  * @param analyse {source, flags}: what the analyser reads (JavaScript syntax)
- * @returns {{verdict: 'ok'|'slow'|'hang'|'unknown', attack?, string?}}
+ * @returns {{verdict: 'ok'|'slow'|'hang'|'unknown', attack?, string?, reason?}}
  */
 export async function measureSlow(regex, analyse = regex) {
   let found;
   try {
-    found = checkSync(analyse.source, analyse.flags.replace(/[gyd]/g, ''), { timeout: 5000, randomSeed: 1 });
-  } catch {
-    return { verdict: 'unknown' };
+    // The analyser does not know flag v, which reads most patterns as u does.
+    found = checkSync(analyse.source, analyse.flags.replace(/[gyd]/g, '').replace('v', 'u'), { timeout: 5000, randomSeed: 1 });
+  } catch (e) {
+    return { verdict: 'unknown', reason: String(e.message).slice(0, 100) };
   }
   if (found.status === 'safe') return { verdict: 'ok' };
-  if (found.status !== 'vulnerable' || !found.attack?.pumps?.length) return { verdict: 'unknown' };
+  if (found.status !== 'vulnerable' || !found.attack?.pumps?.length) return { verdict: 'unknown', reason: found.error?.kind === 'timeout' ? 'the analysis took too long' : 'the analyser cannot read it' };
   for (const [verdict, chars] of [['hang', HANG_CHARS], ['slow', SLOW_CHARS]]) {
     const string = stretch(found.attack, chars);
     if (string.length > chars) continue;
     const [r] = await runAll(regex.lang ?? 'js', [{ ...regex, strings: [string], time: true }], { limitMs: LIMIT_MS + 300 });
-    if (r.error) return { verdict: 'unknown' };
+    if (r.error) return { verdict: 'unknown', reason: r.error };
     if (r.timeout || r.ms > LIMIT_MS) return { verdict, attack: describe(found.attack, string), string };
   }
   return { verdict: 'ok' };

@@ -119,7 +119,8 @@ export function compareTrees(a, b, pool, opts = {}) {
         if (c === -1) {
           if (ca.accepted !== cb.accepted) {
             const list = ca.accepted ? lost : gained;
-            if (list.length < wanted) list.push(text(st));
+            const s = text(st);
+            if (list.length < wanted && s.isWellFormed()) list.push(s); // half an emoji is not text
           }
           continue;
         }
@@ -158,10 +159,11 @@ export function seeded(seed = 1) {
   };
 }
 
-/** Strings the regex is likely to match, plus padded and damaged versions of them. */
-export function sampleStrings(tree, pool, rng, count) {
+/** @returns a function that makes a string the tree is likely to match; `force` sets how often one part repeats */
+function generator(pool, rng, force = null) {
   const pick = (xs) => xs[Math.floor(rng() * xs.length)];
   const gen = (n) => {
+    if (n === force?.node) return gen(n.x).repeat(force.times);
     switch (n.t) {
       case 'char':
         if (n.m.length === 0) return '';
@@ -181,6 +183,32 @@ export function sampleStrings(tree, pool, rng, count) {
         return '';
     }
   };
+  return gen;
+}
+
+/** Strings around each large length limit, such as 5,000 and 5,001 letters for {1,5000}. */
+export function limitStrings(tree, pool, rng) {
+  const reps = [];
+  const walk = (n) => {
+    if (n.t === 'rep' && Math.max(n.min, n.max ?? 0) >= 100) reps.push(n);
+    for (const x of n.xs ?? (n.t === 'rep' ? [n.x] : [])) walk(x);
+  };
+  walk(tree);
+  const out = new Set();
+  for (const node of reps.slice(0, 6)) {
+    for (const times of new Set([node.min - 1, node.min, node.max ?? node.min, (node.max ?? node.min) + 1])) {
+      if (times < 0 || times > 100_000) continue;
+      const s = generator(pool, rng, { node, times })(tree);
+      if (s.length <= 100_000 && s.isWellFormed()) out.add(s);
+    }
+  }
+  return [...out];
+}
+
+/** Strings the regex is likely to match, plus padded and damaged versions of them. */
+export function sampleStrings(tree, pool, rng, count) {
+  const pick = (xs) => xs[Math.floor(rng() * xs.length)];
+  const gen = generator(pool, rng);
   const pads = ['', '', ' ', '  ', '\n', '\t', 'a', '-', '\n\n', '1'];
   const out = new Set();
   for (let i = 0; i < count; i += 1) {

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -13,24 +13,25 @@ const dirs = [];
 after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
 
 /** Makes a two-commit repository and runs the command line on it. */
-async function run(before, afterFiles, { base = 'HEAD^', removed = [], args = [] } = {}) {
+async function run(before, afterFiles, { base = 'HEAD^', removed = [], args = [], cli = CLI, submodule = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'matchpoint-test-'));
   dirs.push(dir);
   const git = (...a) => exec('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...a], { cwd: dir });
-  const put = async (files) => {
+  const put = async (files, all = true) => {
     for (const [p, text] of Object.entries(files)) {
       mkdirSync(dirname(join(dir, p)), { recursive: true });
       writeFileSync(join(dir, p), text);
     }
-    await git('add', '-A');
+    await git('add', ...(all ? ['-A'] : ['--', ...Object.keys(files)]));
     await git('commit', '-q', '--allow-empty', '-m', 'x');
   };
   await git('init', '-q');
   await put({ 'README.md': 'x', ...before });
   for (const p of removed) unlinkSync(join(dir, p));
-  await put(afterFiles);
+  if (submodule) await git('update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},${submodule}`);
+  await put(afterFiles, !submodule);
   const env = { ...process.env, CHAINGUARD_BASE_REVISION: base };
-  const r = await exec(process.execPath, [CLI, ...args], { cwd: dir, env }).then((x) => ({ ...x, code: 0 }), (e) => e);
+  const r = await exec(process.execPath, [cli, ...args], { cwd: dir, env }).then((x) => ({ ...x, code: 0 }), (e) => e);
   return { code: r.code, out: r.stdout, notes: r.stdout.split('\n').filter((l) => /^::(error|warning|notice)/.test(l)) };
 }
 
@@ -156,5 +157,86 @@ describe('difficult input', { concurrency: 4 }, () => {
   test('same input, same output', async () => {
     const files = [{ 'a.js': js('/^[a-f]+x?$/') }, { 'a.js': js('/^[a-g]+y?$/') }];
     assert.equal((await run(...files)).out, (await run(...files)).out);
+  });
+});
+
+describe('found in review', { concurrency: 4 }, () => {
+  test('a repository without JavaScript or Python passes quietly', async () => {
+    const r = await run({ 'main.go': 'package main\n' }, { 'main.go': 'package main // x\n', 'a.yml': 'x: 1\n' });
+    assert.deepEqual([r.code, r.notes], [0, []]);
+    assert.match(r.out, /nothing to check/);
+  });
+  const edit = [{ 'a.js': js('/^a+$/') }, { 'a.js': js('/^b+$/') }];
+  test('works when reached through a link', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'matchpoint-test-'));
+    dirs.push(dir);
+    symlinkSync(dirname(dirname(CLI)), join(dir, 'link'), 'junction');
+    const r = await run(...edit, { cli: join(dir, 'link', basename(dirname(CLI)), 'cli.mjs') });
+    assert.equal(r.code, 1);
+  });
+  test('a submodule named like a code file', async () => {
+    const r = await run(...edit, { submodule: 'lib/three.js' });
+    assert.equal(r.code, 1, r.out);
+  });
+  test('Django tests.py counts as a test and is not checked itself', async () => {
+    const r = await run({ 'app/v.py': 'import re\nX = re.compile(r"^a+$")\n' }, { 'app/v.py': 'import re\nX = re.compile(r"^b+$")\n', 'app/tests.py': 'import re\nY = re.compile(r"^(a+)+$")\n' });
+    assert.equal(r.code, 0, r.out);
+    assert.equal(r.notes.length, 1);
+  });
+  test('invalid new regexes are listed as not checked', async () => {
+    const r = await run({}, { 'a.js': 'export const X = new RegExp("(a");\n', 'b.py': 'import re\nX = re.compile(r"(\\d+")\n' });
+    assert.equal(r.code, 0);
+    assert.match(r.out, /Not checked: 2/);
+  });
+  test('source folders called build are read, vendored files are counted', async () => {
+    const r = await run({ 'src/build/p.ts': js('/^a+$/') }, { 'src/build/p.ts': js('/^b+$/'), 'vendor/x.js': js('/a/') });
+    assert.equal(r.code, 1);
+    assert.match(r.out, /1 vendored or generated file/);
+  });
+  test('emoji and flag u', async () => {
+    const r = await run({ 'a.js': js('/^😀$/'), 'b.js': js('/^.$/'), 'c.js': js('/[\\ud83c-\\ud83e][\\udc00-\\udfff]/') }, { 'a.js': js('/^😁$/'), 'b.js': js('/^.$/u'), 'c.js': js('/[\\ud83c-\\ud83d][\\udc00-\\udfff]/') });
+    assert.equal(r.notes.filter((n) => n.startsWith('::error')).length, 3, r.out);
+  });
+  test('large length limits', async () => {
+    const r = await run({ 'a.js': js('/^[a-z]{1,5000}$/') }, { 'a.js': js('/^[a-z]{1,9000}$/') });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /5,001 characters/);
+  });
+  test('says when a regex was only compared on samples', async () => {
+    const r = await run({ 'a.js': js('/^(a|b)\\1$/') }, { 'a.js': js('/^([ab])\\1$/') });
+    assert.equal(r.code, 0);
+    assert.match(r.out, /samples only: 1/);
+  });
+  test('an old version over 1 MB is listed, not called new', async () => {
+    const r = await run({ 'a.js': `${js('/^a+$/')}//${'x'.repeat(1_000_001)}` }, { 'a.js': js('/^b+$/') });
+    assert.match(r.out, /over 1 MB/);
+    assert.doesNotMatch(r.out, /1 new/);
+  });
+  test('hidden text-direction characters are shown as codes', async () => {
+    const r = await run({ 'a.js': js('/^a$/') }, { 'a.js': js('/^b\u202e$/') });
+    assert.ok(!r.out.includes('\u202e'));
+  });
+  test('dropping the g flag is reported', async () => {
+    const r = await run({ 'a.js': js('/-/g') }, { 'a.js': js('/-/') });
+    assert.match(r.notes[0], /^::warning.*selects different text/);
+  });
+  test('edits made on the base branch meanwhile are not reported', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'matchpoint-test-'));
+    dirs.push(dir);
+    const git = (...a) => exec('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: dir });
+    const commit = async (text) => {
+      writeFileSync(join(dir, 'a.js'), text);
+      await git('add', '-A');
+      await git('commit', '-q', '--allow-empty', '-m', 'x');
+    };
+    await git('init', '-q', '-b', 'main');
+    await commit(js('/^a+$/'));
+    await git('switch', '-q', '-c', 'work');
+    await commit(`${js('/^a+$/')}// note\n`);
+    await git('switch', '-q', 'main');
+    await commit(js('/^b+$/'));
+    await git('switch', '-q', 'work');
+    const r = await exec(process.execPath, [CLI, '--base', 'main'], { cwd: dir });
+    assert.match(r.stdout, /nothing to check/);
   });
 });

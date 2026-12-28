@@ -129,12 +129,13 @@ class Finder(ast.NodeVisitor):
 
 def extract(code):
     try:
+        code = code.removeprefix("\ufeff")
         tree = ast.parse(code)
         finder = Finder(code)
         finder.prepare(tree)
         finder.visit(tree)
-    except (SyntaxError, ValueError, RecursionError) as e:
-        return {"regexes": [], "dynamic": [], "error": str(e)[:160]}
+    except Exception as e:  # one unusual file must not stop the others
+        return {"regexes": [], "dynamic": [], "error": (str(e) or type(e).__name__)[:160]}
     return {"regexes": finder.regexes, "dynamic": finder.dynamic}
 
 

@@ -7,7 +7,10 @@ import { RegExpParser } from '@eslint-community/regexpp';
 export const EMPTY = { t: 'seq', xs: [] };
 const LINE_ENDS = /[\n\r\u2028\u2029]/;
 
-export function jsTree(source, flags, pool) {
+const HALF = /^[\ud800-\udfff]$/;
+
+/** @param wide two-unit characters, when `pool` holds 16-bit units (see makeUnitPool) */
+export function jsTree(source, flags, pool, wide = []) {
   const f = flags.replace(/[gyd]/g, '');
   const unicode = /[uv]/.test(f);
   const ast = new RegExpParser({ ecmaVersion: 2025 }).parsePattern(source, 0, source.length, {
@@ -25,9 +28,22 @@ export function jsTree(source, flags, pool) {
     const key = `${fl}/${raw}`;
     if (!cache.has(key)) {
       const re = new RegExp(`^(?:${raw})$`, fl.replace('m', ''));
-      cache.set(key, pool.flatMap((c, i) => ((unicode || c.length === 1) && re.test(c) ? [i] : [])));
+      cache.set(key, pool.flatMap((c, i) => ((unicode ? !HALF.test(c) : c.length === 1) && re.test(c) ? [i] : [])));
     }
     return cache.get(key);
+  };
+  const wideMembers = (raw, fl) => {
+    if (!unicode || wide.length === 0) return [];
+    const re = new RegExp(`^(?:${raw})$`, fl.replace('m', ''));
+    return wide.filter((c) => re.test(c));
+  };
+  /** One character; in a pool of units, a wide one is two steps. */
+  const char = (raw, fl) => {
+    const one = { t: 'char', m: members(raw, fl) };
+    const byHigh = new Map();
+    for (const c of wideMembers(raw, fl)) byHigh.set(c[0], [...(byHigh.get(c[0]) ?? []), pool.indexOf(c[1])]);
+    if (byHigh.size === 0) return one;
+    return { t: 'alt', xs: [one, ...[...byHigh].map(([high, m]) => ({ t: 'seq', xs: [{ t: 'char', m: [pool.indexOf(high)] }, { t: 'char', m }] }))] };
   };
   const edgeSet = (fl) => (fl.includes('m') ? pool.flatMap((c, i) => (LINE_ENDS.test(c) ? [i] : [])) : []);
   const complement = (m) => {
@@ -43,6 +59,10 @@ export function jsTree(source, flags, pool) {
       const el = alt.elements[0];
       if (!['Character', 'CharacterSet', 'CharacterClass'].includes(el.type) || el.strings) return null;
       for (const i of members(el.raw, fl)) all.add(i);
+      if (wideMembers(el.raw, fl).length > 0) {
+        pool.forEach((c, i) => HALF.test(c) && all.add(i));
+        exact = false;
+      }
     }
     return [...all];
   };
@@ -58,7 +78,7 @@ export function jsTree(source, flags, pool) {
       case 'CharacterSet':
       case 'CharacterClass':
       case 'ExpressionCharacterClass': {
-        const node = { t: 'char', m: members(n.raw, fl) };
+        const node = char(n.raw, fl);
         // Sets that can match several characters at once (flag v).
         return fl.includes('v') && n.type !== 'Character' && /\\q|\\p\{(RGI|Basic_Emoji|Emoji_Keycap)/.test(n.raw) ? inexact(node) : node;
       }

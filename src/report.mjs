@@ -3,14 +3,18 @@ const MAX_SUMMARY = 45_000;
 
 /** Text in quotes, with every character that could confuse a reader or a log escaped. */
 export function show(s, max = 80) {
+  if (s.length > 1000 && max >= 80) return `${show(`${s.slice(0, 20)}…`)} (${s.length.toLocaleString('en-US')} characters)`;
   const cut = s.length > max ? `${s.slice(0, max)}…` : s;
   return JSON.stringify(cut).replace(/[^ -~…]/gu, (c) => (/\p{L}|\p{N}|\p{Emoji_Presentation}/u.test(c) ? c : `\\u{${c.codePointAt(0).toString(16)}}`));
 }
 
+// Control, hidden and text-direction characters, and spaces that look like ordinary ones.
+const visible = (s) => s.replace(/\p{C}|(?! )\p{Z}/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`);
+
 export function showRegex(r) {
   const body = r.source.replace(/\n/g, '\\n').replace(/\r/g, '\\r');
   const cut = body.length > 200 ? `${body.slice(0, 200)}…` : body;
-  const clean = cut.replace(/\p{Cc}|[\u2028\u2029]/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`);
+  const clean = visible(cut);
   if (r.lang === 'js') return `/${clean}/${r.flags}`;
   const name = r.method === 'search' ? '' : ` with ${r.method}()`;
   return `r"${clean}"${r.flags ? ` flags ${r.flags.toUpperCase()}` : ''}${name}`;
@@ -71,7 +75,7 @@ const escapeText = (s) => s.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/
 const escapeValue = (s) => escapeText(s).replace(/:/g, '%3A').replace(/,/g, '%2C');
 // Inline code that stays intact whatever backticks the text holds.
 const code = (s) => {
-  const flat = s.replace(/[\r\n]+/g, ' ');
+  const flat = visible(s.replace(/[\r\n]+/g, ' '));
   const ticks = '`'.repeat(Math.max(0, ...(flat.match(/`+/g) ?? []).map((t) => t.length)) + 1);
   return `${ticks} ${flat} ${ticks}`;
 };
@@ -87,7 +91,7 @@ export function render({ findings, skipped, counts }) {
   const md = [];
   const errors = findings.filter((f) => f.level === 'error').length;
   if (counts.edited + counts.added + counts.removed === 0 && skipped.length === 0) {
-    md.push('### MatchPoint: nothing to check', '', 'No regex changed in this pull request.');
+    md.push('### MatchPoint: nothing to check', '', counts.notRead ? 'No regex changed in the files that were read.' : 'No regex changed in this pull request.');
   } else {
     md.push(`### MatchPoint: ${errors > 0 ? `${plural(errors, 'regex problem')} to look at` : 'no blocking problem'}`, '');
     md.push(`Regexes in this pull request: ${counts.edited} edited, ${counts.added} new, ${counts.removed} removed.`);
@@ -101,8 +105,10 @@ export function render({ findings, skipped, counts }) {
       for (const s of skipped.slice(0, 40)) md.push(`- ${code(s.line ? `${s.file}:${s.line}` : s.file)} ${code(s.reason)}`);
       if (skipped.length > 40) md.push(`- and ${skipped.length - 40} more`);
     }
+    if (counts.sampled > 0) md.push('', `Compared on samples only: ${counts.sampled} (very large, or with parts that cannot be compared step by step).`);
     if (counts.edited > 0) md.push('', 'Each difference above was seen by running both regexes. When none is listed, none was found; that does not prove the two are equal.');
   }
+  if (counts.notRead > 0) md.push('', `${plural(counts.notRead, 'vendored or generated file')} in this pull request ${counts.notRead === 1 ? 'was' : 'were'} not read.`);
   let summary = md.join('\n');
   if (summary.length > MAX_SUMMARY) summary = `${summary.slice(0, summary.lastIndexOf('\n', MAX_SUMMARY))}\n\nThe list is cut here. The annotations hold the first ${MAX_ANNOTATIONS}.`;
   return { annotations: out, summary, failed: errors > 0 };

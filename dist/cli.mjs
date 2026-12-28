@@ -105,7 +105,8 @@ function compareTrees(a, b, pool, opts = {}) {
         if (c === -1) {
           if (ca2.accepted !== cb2.accepted) {
             const list2 = ca2.accepted ? lost : gained;
-            if (list2.length < wanted) list2.push(text(st2));
+            const s = text(st2);
+            if (list2.length < wanted && s.isWellFormed()) list2.push(s);
           }
           continue;
         }
@@ -141,9 +142,10 @@ function seeded(seed = 1) {
     return ((t ^ t >>> 14) >>> 0) / 4294967296;
   };
 }
-function sampleStrings(tree, pool, rng, count) {
+function generator(pool, rng, force = null) {
   const pick = (xs2) => xs2[Math.floor(rng() * xs2.length)];
   const gen2 = (n10) => {
+    if (n10 === force?.node) return gen2(n10.x).repeat(force.times);
     switch (n10.t) {
       case "char":
         if (n10.m.length === 0) return "";
@@ -155,14 +157,36 @@ function sampleStrings(tree, pool, rng, count) {
       case "rep": {
         const most = Math.min(n10.max ?? n10.min + 3, n10.min + 3);
         const k = Math.min(n10.min + Math.floor(rng() * (most - n10.min + 1)), 200);
-        let out2 = "";
-        for (let i = 0; i < k && out2.length < 400; i += 1) out2 += gen2(n10.x);
-        return out2;
+        let out = "";
+        for (let i = 0; i < k && out.length < 400; i += 1) out += gen2(n10.x);
+        return out;
       }
       default:
         return "";
     }
   };
+  return gen2;
+}
+function limitStrings(tree, pool, rng) {
+  const reps = [];
+  const walk = (n10) => {
+    if (n10.t === "rep" && Math.max(n10.min, n10.max ?? 0) >= 100) reps.push(n10);
+    for (const x2 of n10.xs ?? (n10.t === "rep" ? [n10.x] : [])) walk(x2);
+  };
+  walk(tree);
+  const out = /* @__PURE__ */ new Set();
+  for (const node of reps.slice(0, 6)) {
+    for (const times of /* @__PURE__ */ new Set([node.min - 1, node.min, node.max ?? node.min, (node.max ?? node.min) + 1])) {
+      if (times < 0 || times > 1e5) continue;
+      const s = generator(pool, rng, { node, times })(tree);
+      if (s.length <= 1e5 && s.isWellFormed()) out.add(s);
+    }
+  }
+  return [...out];
+}
+function sampleStrings(tree, pool, rng, count) {
+  const pick = (xs2) => xs2[Math.floor(rng() * xs2.length)];
+  const gen2 = generator(pool, rng);
   const pads = ["", "", " ", "  ", "\n", "	", "a", "-", "\n\n", "1"];
   const out = /* @__PURE__ */ new Set();
   for (let i = 0; i < count; i += 1) {
@@ -15117,7 +15141,7 @@ function getParserClass(pluginsMap) {
 // src/extract-js.mjs
 var SKIP = /* @__PURE__ */ new Set(["loc", "start", "end", "extra", "errors", "comments", "tokens", "leadingComments", "trailingComments", "innerComments"]);
 function pluginSets(file) {
-  const common = ["decorators-legacy", "explicitResourceManagement"];
+  const common = ["decorators-legacy", "decoratorAutoAccessors", "explicitResourceManagement"];
   if (/\.tsx$/.test(file)) return [["typescript", "jsx", ...common]];
   if (/\.[mc]?ts$/.test(file)) return [["typescript", ...common]];
   return [["jsx", ...common], ["jsx", "flow", ...common], ["typescript", ...common]];
@@ -15170,7 +15194,24 @@ function constants(program) {
       if (value !== null) known.set(v10.id.name, value);
     }
   }
+  const bound = /* @__PURE__ */ new Map();
+  if (known.size > 0) for (const name of boundNames(program)) bound.set(name, (bound.get(name) ?? 0) + 1);
+  for (const name of [...known.keys()]) if (bound.get(name) !== 1) known.delete(name);
   return known;
+}
+var childrenOf = (n10) => Object.entries(n10).flatMap(([k, v10]) => SKIP.has(k) || v10 === null || typeof v10 !== "object" ? [] : (Array.isArray(v10) ? v10 : [v10]).filter((c) => typeof c?.type === "string"));
+function* boundNames(program) {
+  const stack = [program];
+  while (stack.length > 0) {
+    const n10 = stack.pop();
+    const patterns = [...n10.params ?? [], n10.param, /^(?:VariableDeclarator|(?:Function|Class)(?:Declaration|Expression))$/.test(n10.type) ? n10.id : null];
+    while (patterns.length > 0) {
+      const p = patterns.pop();
+      if (p?.type === "Identifier") yield p.name;
+      else if (p) patterns.push(...(p.properties ?? []).map((x2) => x2.value ?? x2), ...p.elements ?? [], p.argument, p.left, p.parameter);
+    }
+    for (const c of childrenOf(n10)) stack.push(c);
+  }
 }
 function extractJs(code3, file) {
   let ast;
@@ -15199,12 +15240,7 @@ function extractJs(code3, file) {
     }
     const name = nameOf(n10);
     const inner = name ? [...path, name] : path;
-    const children = [];
-    for (const [k, v10] of Object.entries(n10)) {
-      if (SKIP.has(k) || v10 === null || typeof v10 !== "object") continue;
-      for (const c of Array.isArray(v10) ? v10 : [v10]) if (c && typeof c.type === "string") children.push([c, inner]);
-    }
-    stack.push(...children.reverse());
+    for (const c of childrenOf(n10)) stack.push([c, inner]);
   }
   const byPlace = (a, b) => a.line - b.line || (a.col ?? 0) - (b.col ?? 0);
   return { regexes: regexes.sort(byPlace), dynamic: dynamic.sort(byPlace) };
@@ -15212,70 +15248,92 @@ function extractJs(code3, file) {
 
 // src/pair.mjs
 function similarity(a, b) {
-  const [x2, y10] = [a.slice(0, 400), b.slice(0, 400)];
-  if (x2.length + y10.length === 0) return 1;
-  let prev = new Array(y10.length + 1).fill(0);
-  for (const c of x2) {
-    const row = [0];
-    for (let j = 1; j <= y10.length; j += 1) row.push(c === y10[j - 1] ? prev[j - 1] + 1 : Math.max(prev[j], row[j - 1]));
-    prev = row;
+  let [x2, y10] = [a.slice(0, 400), b.slice(0, 400)];
+  const total = x2.length + y10.length;
+  if (total === 0) return 1;
+  let same2 = 0;
+  while (same2 < x2.length && x2[same2] === y10[same2]) same2 += 1;
+  [x2, y10] = [x2.slice(same2), y10.slice(same2)];
+  let end = 0;
+  while (end < Math.min(x2.length, y10.length) && x2.at(-1 - end) === y10.at(-1 - end)) end += 1;
+  [x2, y10] = [x2.slice(0, x2.length - end), y10.slice(0, y10.length - end)];
+  let prev = new Uint16Array(y10.length + 1);
+  let row = new Uint16Array(y10.length + 1);
+  for (let i = 0; i < x2.length; i += 1) {
+    const c = x2.charCodeAt(i);
+    for (let j = 1; j <= y10.length; j += 1) row[j] = c === y10.charCodeAt(j - 1) ? prev[j - 1] + 1 : Math.max(prev[j], row[j - 1]);
+    [prev, row] = [row, prev];
   }
-  return 2 * prev[y10.length] / (x2.length + y10.length);
+  return 2 * (same2 + end + prev[y10.length]) / total;
 }
 var same = (r10) => JSON.stringify([r10.lang, r10.source, r10.flags, r10.method]);
-var score = (o, n10) => similarity(o.source, n10.source);
+var place = (r10) => JSON.stringify([r10.lang, r10.file, r10.context]);
+var group = (xs2, key) => {
+  const out = /* @__PURE__ */ new Map();
+  for (const x2 of xs2) out.set(key(x2), [...out.get(key(x2)) ?? [], x2]);
+  return out;
+};
+function gaps(os2, ns) {
+  const [a, b] = [os2.map(same), ns.map(same)];
+  if (a.length * b.length > 4e6) return [[os2, ns]];
+  const best = Array.from({ length: a.length + 1 }, () => new Uint32Array(b.length + 1));
+  for (let i10 = a.length - 1; i10 >= 0; i10 -= 1) {
+    for (let j10 = b.length - 1; j10 >= 0; j10 -= 1) best[i10][j10] = a[i10] === b[j10] ? best[i10 + 1][j10 + 1] + 1 : Math.max(best[i10 + 1][j10], best[i10][j10 + 1]);
+  }
+  const out = [[[], []]];
+  let [i, j] = [0, 0];
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      out.push([[], []]);
+      i += 1;
+      j += 1;
+    } else if (j >= b.length || i < a.length && best[i + 1][j] >= best[i][j + 1]) out.at(-1)[0].push(os2[i++]);
+    else out.at(-1)[1].push(ns[j++]);
+  }
+  return out;
+}
 function pairRegexes(olds, news) {
-  const counts = /* @__PURE__ */ new Map();
-  for (const o of olds) counts.set(same(o), (counts.get(same(o)) ?? 0) + 1);
-  const added = [];
-  const inFile = /* @__PURE__ */ new Map();
-  for (const o of olds) {
-    const k = `${o.file} ${same(o)}`;
-    inFile.set(k, (inFile.get(k) ?? 0) + 1);
-  }
-  const later = [];
-  const usedOld = /* @__PURE__ */ new Map();
-  const use = (file, key) => usedOld.set(`${file} ${key}`, (usedOld.get(`${file} ${key}`) ?? 0) + 1);
-  for (const n10 of news) {
-    const k = `${n10.file} ${same(n10)}`;
-    if ((inFile.get(k) ?? 0) > 0) {
-      inFile.set(k, inFile.get(k) - 1);
-      use(n10.file, same(n10));
-    } else later.push(n10);
-  }
-  const leftOver = [];
-  for (const o of olds) {
-    const k = `${o.file} ${same(o)}`;
-    if ((usedOld.get(k) ?? 0) > 0) usedOld.set(k, usedOld.get(k) - 1);
-    else leftOver.push(o);
-  }
-  for (const n10 of later) {
-    const i = leftOver.findIndex((o) => same(o) === same(n10));
-    if (i >= 0) leftOver.splice(i, 1);
-    else added.push(n10);
+  const oldLeft = new Set(olds);
+  const newLeft = new Set(news);
+  for (const key of [(r10) => `${r10.file}\0${same(r10)}`, same]) {
+    const waiting = group(oldLeft, key);
+    for (const n10 of [...newLeft]) {
+      const o = waiting.get(key(n10))?.shift();
+      if (!o) continue;
+      oldLeft.delete(o);
+      newLeft.delete(n10);
+    }
   }
   const pairs = [];
   const join = (o, n10) => {
     pairs.push({ old: o, new: n10 });
-    leftOver.splice(leftOver.indexOf(o), 1);
-    added.splice(added.indexOf(n10), 1);
+    oldLeft.delete(o);
+    newLeft.delete(n10);
   };
-  const place = (r10) => `${r10.lang} ${r10.file} ${r10.context}`;
-  for (const key of new Set(added.map(place))) {
-    const os2 = leftOver.filter((o) => place(o) === key);
-    const ns = added.filter((n10) => place(n10) === key);
-    const alone = olds.filter((o) => place(o) === key).length === 1 && news.filter((n10) => place(n10) === key).length === 1;
-    if (os2.length === ns.length && os2.every((o, i) => score(o, ns[i]) >= (alone ? 0.3 : 0.5))) os2.forEach((o, i) => join(o, ns[i]));
-  }
-  const greedy = (allowed, least) => {
+  const closest = (os2, ns, least, allowed = () => true) => {
+    const near = os2.length * ns.length > 2500 ? 20 : Infinity;
     const options = [];
-    for (const o of leftOver) for (const n10 of added) if (o.lang === n10.lang && allowed(o, n10)) options.push([score(o, n10), o, n10]);
+    os2.forEach((o, i) => {
+      for (let j = Math.max(0, near === Infinity ? 0 : i - near); j < Math.min(ns.length, i + near + 1); j += 1) {
+        if (allowed(o, ns[j])) options.push([o.source === ns[j].source ? 2 : similarity(o.source, ns[j].source), o, ns[j]]);
+      }
+    });
     options.sort((a, b) => b[0] - a[0]);
-    for (const [s, o, n10] of options) if (s >= least && leftOver.includes(o) && added.includes(n10)) join(o, n10);
+    for (const [score, o, n10] of options) if (score >= least && oldLeft.has(o) && newLeft.has(n10)) join(o, n10);
   };
-  greedy((o, n10) => place(o) === place(n10), 0.5);
-  greedy((o, n10) => o.file === n10.file, 0.7);
-  return { pairs, removed: leftOver, added };
+  const oldPlaces = group(olds, place);
+  const newPlaces = group(news, place);
+  for (const key of new Set([...newLeft].map(place))) {
+    const [os2, ns] = [oldPlaces.get(key) ?? [], newPlaces.get(key)];
+    const least = os2.length === 1 && ns.length === 1 ? 0.3 : 0.5;
+    for (const [a, b] of gaps(os2, ns)) closest(a.filter((o) => oldLeft.has(o)), b.filter((n10) => newLeft.has(n10)), least);
+  }
+  const oldFiles = group(oldLeft, (r10) => `${r10.lang} ${r10.file}`);
+  for (const [key, ns] of group(newLeft, (r10) => `${r10.lang} ${r10.file}`)) {
+    const gone = (r10, places) => !places.has(place(r10));
+    closest(oldFiles.get(key) ?? [], ns, 0.7, (o, n10) => gone(o, newPlaces) && gone(n10, oldPlaces));
+  }
+  return { pairs, removed: olds.filter((o) => oldLeft.has(o)), added: news.filter((n10) => newLeft.has(n10)) };
 }
 
 // src/pool.mjs
@@ -15319,6 +15377,19 @@ var BASE = [
 function makePool(extra = []) {
   const pool = [.../* @__PURE__ */ new Set([...BASE, ...extra])];
   return pool.filter((c) => !/^[\ud800-\udfff]$/.test(c));
+}
+function makeUnitPool(sources) {
+  const wide = [.../* @__PURE__ */ new Set(["😀", ...sources.flatMap(mentionedChars).filter((c) => c.length === 2)])];
+  const halves = new Set(wide.flatMap((c) => [c[0], c[1]]));
+  const add = (n10) => {
+    for (const k of [n10 - 1, n10, n10 + 1]) if (k >= 55296 && k <= 57343) halves.add(String.fromCharCode(k));
+  };
+  for (const s of sources) {
+    for (let i = 0; i < s.length; i += 1) add(s.charCodeAt(i));
+    for (const m10 of s.matchAll(/\\u(d[89a-f][0-9a-f]{2})/gi)) add(Number.parseInt(m10[1], 16));
+  }
+  const narrow = makePool(sources.flatMap(mentionedChars).filter((c) => c.length === 1));
+  return { pool: [...narrow, ...[...halves].slice(0, 100)], wide };
 }
 function mentionedChars(source) {
   const out = /* @__PURE__ */ new Set();
@@ -64724,17 +64795,17 @@ function describe({ pumps, suffix }, string) {
 async function measureSlow(regex, analyse = regex) {
   let found;
   try {
-    found = evn(analyse.source, analyse.flags.replace(/[gyd]/g, ""), { timeout: 5e3, randomSeed: 1 });
-  } catch {
-    return { verdict: "unknown" };
+    found = evn(analyse.source, analyse.flags.replace(/[gyd]/g, "").replace("v", "u"), { timeout: 5e3, randomSeed: 1 });
+  } catch (e10) {
+    return { verdict: "unknown", reason: String(e10.message).slice(0, 100) };
   }
   if (found.status === "safe") return { verdict: "ok" };
-  if (found.status !== "vulnerable" || !found.attack?.pumps?.length) return { verdict: "unknown" };
+  if (found.status !== "vulnerable" || !found.attack?.pumps?.length) return { verdict: "unknown", reason: found.error?.kind === "timeout" ? "the analysis took too long" : "the analyser cannot read it" };
   for (const [verdict, chars] of [["hang", HANG_CHARS], ["slow", SLOW_CHARS]]) {
     const string = stretch(found.attack, chars);
     if (string.length > chars) continue;
     const [r10] = await runAll(regex.lang ?? "js", [{ ...regex, strings: [string], time: true }], { limitMs: LIMIT_MS + 300 });
-    if (r10.error) return { verdict: "unknown" };
+    if (r10.error) return { verdict: "unknown", reason: r10.error };
     if (r10.timeout || r10.ms > LIMIT_MS) return { verdict, attack: describe(found.attack, string), string };
   }
   return { verdict: "ok" };
@@ -66794,15 +66865,15 @@ var RegExpParserState = class {
       const ref = reference.ref;
       const groups = typeof ref === "number" ? [this._capturingGroups[ref - 1]] : this._capturingGroups.filter((g) => g.name === ref);
       if (groups.length === 1) {
-        const group = groups[0];
+        const group2 = groups[0];
         reference.ambiguous = false;
-        reference.resolved = group;
+        reference.resolved = group2;
       } else {
         reference.ambiguous = true;
         reference.resolved = groups;
       }
-      for (const group of groups) {
-        group.references.push(reference);
+      for (const group2 of groups) {
+        group2.references.push(reference);
       }
     }
   }
@@ -66835,7 +66906,7 @@ var RegExpParserState = class {
     if (parent.type !== "Alternative") {
       throw new Error("UnknownError");
     }
-    const group = {
+    const group2 = {
       type: "Group",
       parent,
       start,
@@ -66844,7 +66915,7 @@ var RegExpParserState = class {
       modifiers: null,
       alternatives: []
     };
-    this._node = group;
+    this._node = group2;
     parent.elements.push(this._node);
   }
   onGroupLeave(start, end) {
@@ -67330,7 +67401,8 @@ var RegExpParser = class {
 // src/tree-js.mjs
 var EMPTY = { t: "seq", xs: [] };
 var LINE_ENDS = /[\n\r\u2028\u2029]/;
-function jsTree(source, flags, pool) {
+var HALF = /^[\ud800-\udfff]$/;
+function jsTree(source, flags, pool, wide = []) {
   const f = flags.replace(/[gyd]/g, "");
   const unicode = /[uv]/.test(f);
   const ast = new RegExpParser({ ecmaVersion: 2025 }).parsePattern(source, 0, source.length, {
@@ -67347,9 +67419,21 @@ function jsTree(source, flags, pool) {
     const key = `${fl2}/${raw}`;
     if (!cache.has(key)) {
       const re = new RegExp(`^(?:${raw})$`, fl2.replace("m", ""));
-      cache.set(key, pool.flatMap((c, i) => (unicode || c.length === 1) && re.test(c) ? [i] : []));
+      cache.set(key, pool.flatMap((c, i) => (unicode ? !HALF.test(c) : c.length === 1) && re.test(c) ? [i] : []));
     }
     return cache.get(key);
+  };
+  const wideMembers = (raw, fl2) => {
+    if (!unicode || wide.length === 0) return [];
+    const re = new RegExp(`^(?:${raw})$`, fl2.replace("m", ""));
+    return wide.filter((c) => re.test(c));
+  };
+  const char = (raw, fl2) => {
+    const one = { t: "char", m: members(raw, fl2) };
+    const byHigh = /* @__PURE__ */ new Map();
+    for (const c of wideMembers(raw, fl2)) byHigh.set(c[0], [...byHigh.get(c[0]) ?? [], pool.indexOf(c[1])]);
+    if (byHigh.size === 0) return one;
+    return { t: "alt", xs: [one, ...[...byHigh].map(([high, m10]) => ({ t: "seq", xs: [{ t: "char", m: [pool.indexOf(high)] }, { t: "char", m: m10 }] }))] };
   };
   const edgeSet = (fl2) => fl2.includes("m") ? pool.flatMap((c, i) => LINE_ENDS.test(c) ? [i] : []) : [];
   const complement = (m10) => {
@@ -67363,6 +67447,10 @@ function jsTree(source, flags, pool) {
       const el2 = alt.elements[0];
       if (!["Character", "CharacterSet", "CharacterClass"].includes(el2.type) || el2.strings) return null;
       for (const i of members(el2.raw, fl2)) all.add(i);
+      if (wideMembers(el2.raw, fl2).length > 0) {
+        pool.forEach((c, i) => HALF.test(c) && all.add(i));
+        exact = false;
+      }
     }
     return [...all];
   };
@@ -67376,7 +67464,7 @@ function jsTree(source, flags, pool) {
       case "CharacterSet":
       case "CharacterClass":
       case "ExpressionCharacterClass": {
-        const node = { t: "char", m: members(n10.raw, fl2) };
+        const node = char(n10.raw, fl2);
         return fl2.includes("v") && n10.type !== "Character" && /\\q|\\p\{(RGI|Basic_Emoji|Emoji_Keycap)/.test(n10.raw) ? inexact(node) : node;
       }
       case "Group": {
@@ -67420,18 +67508,21 @@ function jsTree(source, flags, pool) {
 // src/check.mjs
 var JS_FILE = /\.(?:[mc]?[jt]s|[jt]sx)$/i;
 var PY_FILE = /\.py$/i;
-var SKIP_DIR = /(?:^|\/)(?:node_modules|vendor|third_party|dist|build|out|\.git|\.venv|venv|site-packages)\//;
-var SKIP_FILE = /\.min\.[mc]?js$|\.bundle\.js$|\.d\.ts$/i;
-var TEST_FILE = /(?:^|\/)(?:tests?|__tests__|specs?)\/|\.(?:test|spec)\.\w+$|(?:^|\/)test_[^/]*\.py$|_test\.\w+$/i;
-var MAX_BYTES = 1e6;
+var SKIP_DIR = /(?:^|\/)(?:node_modules|vendor|third_party|dist|\.venv|venv|site-packages)\/|^(?:build|out)\//;
+var SKIP_FILE = /\.(?:min|bundle)\.[mc]?js$/i;
+var TEST_FILE = /(?:^|\/)(?:tests?|__tests__|specs?)\/|(?:^|\/)(?:tests?|conftest)\.\w+$|\.(?:test|spec)\.\w+$|(?:^|\/)test_[^/]*\.py$|_test\.\w+$/i;
 var isTest = (path) => TEST_FILE.test(path);
-var isCode = (path) => (JS_FILE.test(path) || PY_FILE.test(path)) && !SKIP_DIR.test(path) && !SKIP_FILE.test(path) && !isTest(path);
+var readable = (path) => (JS_FILE.test(path) || PY_FILE.test(path)) && !isTest(path);
+var isSkipped = (path) => readable(path) && (SKIP_DIR.test(path) || SKIP_FILE.test(path));
+var isCode = (path) => readable(path) && !isSkipped(path);
 function makeTrees(regexes) {
-  const pool = makePool(regexes.flatMap((r10) => mentionedChars(r10.source)));
+  const mentioned = regexes.flatMap((r10) => mentionedChars(r10.source));
+  const inUnits = regexes[0].lang === "js" && regexes.some((r10) => !/[uv]/.test(r10.flags));
+  const { pool, wide } = inUnits ? makeUnitPool(regexes.map((r10) => r10.source)) : { pool: makePool(["😀", ...mentioned]), wide: [] };
   if (regexes[0].lang === "py") return { pool, trees: askPython("tree", { regexes, pool }) };
   const trees = regexes.map((r10) => {
     try {
-      const { tree, exact } = jsTree(r10.source, r10.flags, pool);
+      const { tree, exact } = jsTree(r10.source, r10.flags, pool, wide);
       return { tree, exact };
     } catch (e10) {
       return { error: String(e10.message).slice(0, 200) };
@@ -67462,12 +67553,19 @@ async function compare({ old, new: now }) {
   }
   const rng = seeded(1);
   const strings = [.../* @__PURE__ */ new Set(["", ...found.lost, ...found.gained, ...sampleStrings(a.tree, pool, rng, 60), ...sampleStrings(b.tree, pool, rng, 60)])];
-  const [x2, y10] = await runAll(old.lang, [{ ...old, strings }, { ...now, strings }], { limitMs: 3e3 });
+  const long = [.../* @__PURE__ */ new Set([...limitStrings(a.tree, pool, rng), ...limitStrings(b.tree, pool, rng)])];
+  const [x2, y10, lx2, ly2] = await runAll(old.lang, [strings, ...long.length > 0 ? [long] : []].flatMap((s) => [{ ...old, strings: s }, { ...now, strings: s }]), { limitMs: 3e3 });
   if (x2.timeout || y10.timeout) return { skipped: `the ${y10.timeout ? "new" : "old"} regex ran too long on a short string` };
   if (x2.error || y10.error) return { skipped: `not a valid regex: ${x2.error ?? y10.error}` };
+  const usable = lx2?.matches && ly2?.matches ? long : [];
+  const all = [...strings, ...usable];
+  const [xs2, ys2] = [[...x2.matches, ...usable.length > 0 ? lx2.matches : []], [...y10.matches, ...usable.length > 0 ? ly2.matches : []]];
   const out = { lost: [], gained: [], spans: [], groups: [] };
-  strings.forEach((s, i) => {
-    const [p, q] = [x2.matches[i], y10.matches[i]];
+  const isGlobal = (r10) => r10.flags.includes("g");
+  const gChanged = old.lang === "js" && isGlobal(old) !== isGlobal(now);
+  const counted = (r10, ms2) => gChanged && !isGlobal(r10) ? ms2.slice(0, 1) : ms2;
+  all.forEach((s, i) => {
+    const [p, q] = [counted(old, xs2[i]), counted(now, ys2[i])];
     if (p.length > 0 && q.length === 0) out.lost.push(s);
     else if (p.length === 0 && q.length > 0) out.gained.push(s);
     else if (spans(p) !== spans(q)) out.spans.push({ s, before: p.map(([u, v10]) => [u, v10]), after: q.map(([u, v10]) => [u, v10]) });
@@ -67479,14 +67577,22 @@ async function compare({ old, new: now }) {
     gained: pickExamples(out.gained),
     span: out.spans[0] ?? null,
     groups: pickExamples(out.groups),
-    tested: strings.length,
+    tested: all.length,
     complete: found.complete && a.exact && b.exact
   };
 }
 async function slowness(regex) {
-  if (regex.lang === "js") return measureSlow(regex);
+  if (regex.lang === "js") {
+    try {
+      new RegExp(regex.source, regex.flags);
+    } catch (e10) {
+      return { verdict: "unknown", reason: `not a valid regex: ${e10.message}` };
+    }
+    const direct = await measureSlow(regex);
+    if (direct.verdict !== "unknown") return direct;
+  }
   const { pool, trees } = makeTrees([regex]);
-  if (trees[0].error) return { verdict: "unknown" };
+  if (trees[0].error) return { verdict: "unknown", reason: `not a valid regex: ${trees[0].error}` };
   const body = `(?:${treeToJs(trees[0].tree, pool)})`;
   const source = regex.method === "search" ? body : `^${body}`;
   return measureSlow(regex, { source, flags: "u" });
@@ -67501,24 +67607,25 @@ async function check({ files, testsChanged, budgetMs = 24e4, workers = 2 }) {
   const skip = (file, line, reason) => skipped.push({ file, line, reason });
   const texts = [];
   for (const f of files) {
-    for (const [side, text] of [["old", f.before], ["new", f.after]]) {
-      if (text === null) continue;
-      if (text.length > MAX_BYTES) {
-        if (side === "new") skip(f.path, 1, "file is over 1 MB");
-        continue;
-      }
-      texts.push({ side, path: f.path, text });
-    }
+    if (f.after === false || f.before === false) skip(f.path, 1, `${f.after === false ? "the file" : "the version before this change"} is over 1 MB`);
+    else for (const [side, text] of [["old", f.before], ["new", f.after]]) if (text !== null) texts.push({ side, path: f.path, text });
   }
   const py2 = texts.filter((t) => PY_FILE.test(t.path));
   if (py2.length > 0 && !findPython()) throw new Error("Python 3.11 or newer is needed to read .py files");
   const pyResults = py2.length > 0 ? askPython("extract", py2.map((t) => t.text)) : [];
   py2.forEach((t, i) => t.result = pyResults[i]);
+  const unread = /* @__PURE__ */ new Set();
+  for (const t of texts) {
+    t.result ??= extractJs(t.text, t.path);
+    if (!t.result.error || unread.has(t.path)) continue;
+    unread.add(t.path);
+    skip(t.path, 1, `${t.side === "old" ? "the version before this change" : "the file"} could not be parsed: ${t.result.error}`);
+  }
   const dynamicBefore = /* @__PURE__ */ new Set();
   const dynamicNow = [];
   for (const t of texts) {
-    const r10 = t.result ?? extractJs(t.text, t.path);
-    if (r10.error) skip(t.path, 1, `${t.side === "old" ? "the version before this change" : "the file"} could not be parsed: ${r10.error}`);
+    const r10 = t.result;
+    if (unread.has(t.path)) continue;
     for (const x2 of r10.regexes) (t.side === "old" ? olds : news).push({ ...x2, file: t.path });
     for (const d10 of r10.dynamic) {
       if (t.side === "old") dynamicBefore.add(d10.text);
@@ -67530,6 +67637,7 @@ async function check({ files, testsChanged, budgetMs = 24e4, workers = 2 }) {
   for (const r10 of removed) skip(r10.file, null, `removed or replaced, so there is nothing to compare: ${r10.source.slice(0, 80)}`);
   const speed = async (now, before, pairedWith = null) => {
     const after = await slowness(now);
+    if (after.verdict === "unknown") skip(now.file, now.line, /^not a valid/.test(after.reason) ? after.reason : `not checked for hanging: ${after.reason}`);
     if (RANK[after.verdict] === 0) return;
     let was = 0;
     for (const o of before) was = Math.max(was, RANK[(await slowness(o)).verdict]);
@@ -67537,46 +67645,61 @@ async function check({ files, testsChanged, budgetMs = 24e4, workers = 2 }) {
     const level = after.verdict === "hang" && !known ? "error" : "warning";
     findings.push({ kind: after.verdict, level, known, regex: now, old: known ? pairedWith : null, attack: after.attack });
   };
+  let sampled = 0;
   const jobs = [
     ...pairs.map((p) => async () => {
       const r10 = await compare(p);
       if (r10.skipped) skip(p.new.file, p.new.line, r10.skipped);
-      else if (r10.lost.length + r10.gained.length > 0) findings.push({ kind: "match", level: testsChanged ? "warning" : "error", regex: p.new, old: p.old, ...r10 });
+      if (/^not a valid/.test(r10.skipped)) return;
+      if (r10.skipped) return speed(p.new, [p.old], p.old);
+      if (r10.lost.length + r10.gained.length > 0) findings.push({ kind: "match", level: testsChanged ? "warning" : "error", regex: p.new, old: p.old, ...r10 });
       else if (r10.span) findings.push({ kind: "span", level: "warning", regex: p.new, old: p.old, ...r10 });
       else if (r10.groups.length > 0) findings.push({ kind: "groups", level: "notice", regex: p.new, old: p.old, ...r10 });
+      else if (!r10.complete) sampled += 1;
       await speed(p.new, [p.old], p.old);
     }),
     ...added.map((n10) => () => speed(n10, removed.filter((o) => o.file === n10.file && o.lang === n10.lang)))
   ];
   const targets = [...pairs.map((p) => p.new), ...added];
   let next = 0;
+  const failures = [];
   const work = async () => {
     while (next < jobs.length) {
       const i = next;
       next += 1;
       if (performance.now() > deadline) skip(targets[i].file, targets[i].line, "the time limit was reached first");
-      else await jobs[i]();
+      else {
+        try {
+          await jobs[i]();
+        } catch (e10) {
+          failures.push(e10);
+          skip(targets[i].file, targets[i].line, `MatchPoint could not check it: ${String(e10.message).slice(0, 200)}`);
+        }
+      }
     }
   };
   await Promise.all(Array.from({ length: workers }, work));
+  if (jobs.length > 0 && failures.length === jobs.length) throw failures[0];
   const order = { error: 0, warning: 1, notice: 2 };
-  const place = (a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : (a.line ?? 0) - (b.line ?? 0);
-  findings.sort((a, b) => order[a.level] - order[b.level] || place(a.regex, b.regex) || (a.kind < b.kind ? -1 : 1));
-  skipped.sort(place);
-  return { findings, skipped, counts: { edited: pairs.length, added: added.length, removed: removed.length } };
+  const place2 = (a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : (a.line ?? 0) - (b.line ?? 0);
+  findings.sort((a, b) => order[a.level] - order[b.level] || place2(a.regex, b.regex) || (a.kind < b.kind ? -1 : 1));
+  skipped.sort(place2);
+  return { findings, skipped, counts: { edited: pairs.length, added: added.length, removed: removed.length, sampled } };
 }
 
 // src/report.mjs
 var MAX_ANNOTATIONS = 50;
 var MAX_SUMMARY = 45e3;
 function show(s, max = 80) {
+  if (s.length > 1e3 && max >= 80) return `${show(`${s.slice(0, 20)}…`)} (${s.length.toLocaleString("en-US")} characters)`;
   const cut = s.length > max ? `${s.slice(0, max)}…` : s;
   return JSON.stringify(cut).replace(/[^ -~…]/gu, (c) => new RegExp("\\p{L}|\\p{N}|\\p{Emoji_Presentation}", "u").test(c) ? c : `\\u{${c.codePointAt(0).toString(16)}}`);
 }
+var visible = (s) => s.replace(new RegExp("\\p{C}|(?! )\\p{Z}", "gu"), (c) => `\\u{${c.codePointAt(0).toString(16)}}`);
 function showRegex(r10) {
   const body = r10.source.replace(/\n/g, "\\n").replace(/\r/g, "\\r");
   const cut = body.length > 200 ? `${body.slice(0, 200)}…` : body;
-  const clean = cut.replace(new RegExp("\\p{Cc}|[\\u2028\\u2029]", "gu"), (c) => `\\u{${c.codePointAt(0).toString(16)}}`);
+  const clean = visible(cut);
   if (r10.lang === "js") return `/${clean}/${r10.flags}`;
   const name = r10.method === "search" ? "" : ` with ${r10.method}()`;
   return `r"${clean}"${r10.flags ? ` flags ${r10.flags.toUpperCase()}` : ""}${name}`;
@@ -67629,7 +67752,7 @@ function explain(f) {
 var escapeText = (s) => s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
 var escapeValue = (s) => escapeText(s).replace(/:/g, "%3A").replace(/,/g, "%2C");
 var code2 = (s) => {
-  const flat = s.replace(/[\r\n]+/g, " ");
+  const flat = visible(s.replace(/[\r\n]+/g, " "));
   const ticks = "`".repeat(Math.max(0, ...(flat.match(/`+/g) ?? []).map((t) => t.length)) + 1);
   return `${ticks} ${flat} ${ticks}`;
 };
@@ -67643,7 +67766,7 @@ function render({ findings, skipped, counts }) {
   const md2 = [];
   const errors = findings.filter((f) => f.level === "error").length;
   if (counts.edited + counts.added + counts.removed === 0 && skipped.length === 0) {
-    md2.push("### MatchPoint: nothing to check", "", "No regex changed in this pull request.");
+    md2.push("### MatchPoint: nothing to check", "", counts.notRead ? "No regex changed in the files that were read." : "No regex changed in this pull request.");
   } else {
     md2.push(`### MatchPoint: ${errors > 0 ? `${plural(errors, "regex problem")} to look at` : "no blocking problem"}`, "");
     md2.push(`Regexes in this pull request: ${counts.edited} edited, ${counts.added} new, ${counts.removed} removed.`);
@@ -67657,8 +67780,10 @@ function render({ findings, skipped, counts }) {
       for (const s of skipped.slice(0, 40)) md2.push(`- ${code2(s.line ? `${s.file}:${s.line}` : s.file)} ${code2(s.reason)}`);
       if (skipped.length > 40) md2.push(`- and ${skipped.length - 40} more`);
     }
+    if (counts.sampled > 0) md2.push("", `Compared on samples only: ${counts.sampled} (very large, or with parts that cannot be compared step by step).`);
     if (counts.edited > 0) md2.push("", "Each difference above was seen by running both regexes. When none is listed, none was found; that does not prove the two are equal.");
   }
+  if (counts.notRead > 0) md2.push("", `${plural(counts.notRead, "vendored or generated file")} in this pull request ${counts.notRead === 1 ? "was" : "were"} not read.`);
   let summary = md2.join("\n");
   if (summary.length > MAX_SUMMARY) summary = `${summary.slice(0, summary.lastIndexOf("\n", MAX_SUMMARY))}
 
@@ -67667,23 +67792,49 @@ The list is cut here. The annotations hold the first ${MAX_ANNOTATIONS}.`;
 }
 
 // src/cli.mjs
-var git = (args, encoding = "utf8") => execFileSync("git", ["-c", "core.quotepath=off", ...args], { encoding, maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "pipe"] });
+var MAX_BYTES = 1e6;
+var git = (args, input) => execFileSync("git", args, { input, maxBuffer: 1 << 29, stdio: ["pipe", "pipe", "pipe"] });
 function changes(base, head) {
-  const parts = git(["diff", "--name-status", "-z", "-M", "--no-ext-diff", base, head]).split("\0");
+  const parts = git(["diff", "--raw", "--no-abbrev", "-z", "-M", "--no-ext-diff", base, head]).toString("utf8").split("\0");
   const out = [];
   for (let i = 0; i < parts.length - 1; ) {
-    const status = parts[i];
-    if (/^[RC]/.test(status)) {
-      out.push({ status: status[0], similarity: Number(status.slice(1)), oldPath: parts[i + 1], path: parts[i + 2] });
-      i += 3;
-    } else {
-      out.push({ status, oldPath: parts[i + 1], path: parts[i + 1] });
-      i += 2;
-    }
+    const [oldMode, newMode, oldId, newId, status] = parts[i].slice(1).split(" ");
+    const moved = /^[RC]/.test(status);
+    const file = (mode, id2) => mode.startsWith("100") ? id2 : null;
+    out.push({ oldPath: parts[i + 1], path: parts[i + (moved ? 2 : 1)], before: file(oldMode, oldId), after: file(newMode, newId) });
+    i += moved ? 3 : 2;
   }
-  return out;
+  return out.filter((c) => c.before !== c.after);
 }
-var read = (rev, path) => git(["show", `${rev}:${path}`]);
+function readAll(ids) {
+  const texts = /* @__PURE__ */ new Map();
+  if (ids.length === 0) return texts;
+  const sizes = git(["cat-file", "--batch-check=%(objectname) %(objectsize)"], `${ids.join("\n")}
+`).toString().trim().split("\n");
+  const small = [];
+  for (const [id2, size] of sizes.map((l10) => l10.split(" "))) {
+    if (Number(size) > MAX_BYTES) texts.set(id2, false);
+    else small.push(id2);
+  }
+  if (small.length === 0) return texts;
+  const all = git(["cat-file", "--batch"], `${small.join("\n")}
+`);
+  let at2 = 0;
+  for (const id2 of small) {
+    const start = all.indexOf(10, at2) + 1;
+    const size = Number(all.toString("latin1", at2, start - 1).split(" ")[2]);
+    texts.set(id2, all.toString("utf8", start, start + size).replace(/^\ufeff/, ""));
+    at2 = start + size + 1;
+  }
+  return texts;
+}
+function startOf(base, head) {
+  try {
+    return git(["merge-base", base, head]).toString().trim();
+  } catch {
+    return base;
+  }
+}
 async function main(argv = process.argv.slice(2), env = process.env) {
   const option = (name) => {
     const i = argv.indexOf(`--${name}`);
@@ -67695,14 +67846,14 @@ async function main(argv = process.argv.slice(2), env = process.env) {
     console.log("MatchPoint: no base commit to compare with, so there is nothing to check.");
     return 0;
   }
-  const changed = changes(base, head);
-  const testsChanged = changed.some((c) => isTest(c.path) && c.status !== "D" && c.similarity !== 100);
-  const files = changed.filter((c) => c.similarity !== 100 && ["A", "M", "R", "C", "D"].includes(c.status)).filter((c) => isCode(c.path) || c.status !== "A" && isCode(c.oldPath)).map((c) => ({
-    path: c.path,
-    before: c.status !== "A" && isCode(c.oldPath) ? read(base, c.oldPath) : null,
-    after: c.status !== "D" && isCode(c.path) ? read(head, c.path) : null
-  }));
+  const changed = changes(startOf(base, head), head);
+  const testsChanged = changed.some((c) => c.after && isTest(c.path));
+  const wanted = changed.map((c) => ({ path: c.path, before: isCode(c.oldPath) ? c.before : null, after: isCode(c.path) ? c.after : null })).filter((c) => c.before || c.after);
+  const texts = readAll([...new Set(wanted.flatMap((c) => [c.before, c.after]).filter(Boolean))]);
+  const text = (id2) => id2 === null ? null : texts.get(id2);
+  const files = wanted.map((c) => ({ path: c.path, before: text(c.before), after: text(c.after) }));
   const result = await check({ files, testsChanged });
+  result.counts.notRead = changed.filter((c) => c.after && isSkipped(c.path)).length;
   if (argv.includes("--json")) {
     console.log(JSON.stringify({ ...result, testsChanged }));
     return result.findings.some((f) => f.level === "error") ? 1 : 0;
@@ -67714,16 +67865,11 @@ ${summary}
 ::end-sandbox-summary::`);
   return failed ? 1 : 0;
 }
-if (process.argv[1] && import.meta.filename === process.argv[1]) {
-  main().then(
-    (code3) => process.exitCode = code3,
-    (e10) => {
-      console.log(`::error::MatchPoint itself failed, so this change was not checked: ${String(e10.stderr || e10.message).trim().replace(/[\r\n]+/g, " ").slice(0, 500)}`);
-      console.error(e10.stack);
-      process.exitCode = 2;
-    }
-  );
-}
-export {
-  main
-};
+main().then(
+  (code3) => process.exitCode = code3,
+  (e10) => {
+    console.log(`::error::MatchPoint itself failed, so this change was not checked: ${String(e10.stderr || e10.message).trim().replace(/[\r\n]+/g, " ").slice(0, 500)}`);
+    console.error(String(e10.stack).replace(/^/gm, "  "));
+    process.exitCode = 2;
+  }
+);

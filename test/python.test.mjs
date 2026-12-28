@@ -61,3 +61,9 @@ test('agrees with the real engine on every short string', async () => {
   }
   assert.ok(checked > 3000, `only ${checked} pairs checked`);
 });
+test('one unusual file does not stop the others', () => {
+  const [a, b, c] = askPython('extract', [`x=${'-'.repeat(20000)}1`, '\ufeffimport re\nX = re.compile("a")\n', 'import re\nY = re.compile("b")\n']);
+  assert.ok(a.error);
+  assert.equal(b.regexes.length, 1);
+  assert.equal(c.regexes.length, 1);
+});

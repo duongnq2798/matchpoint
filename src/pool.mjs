@@ -24,6 +24,24 @@ export function makePool(extra = []) {
   return pool.filter((c) => !/^[\ud800-\udfff]$/.test(c));
 }
 
+/**
+ * For JavaScript regexes without flag u or v, which read text in 16-bit units: an emoji is
+ * two of them. Returns a pool of single units, and the two-unit characters built from them.
+ */
+export function makeUnitPool(sources) {
+  const wide = [...new Set(['😀', ...sources.flatMap(mentionedChars).filter((c) => c.length === 2)])];
+  const halves = new Set(wide.flatMap((c) => [c[0], c[1]]));
+  const add = (n) => {
+    for (const k of [n - 1, n, n + 1]) if (k >= 0xd800 && k <= 0xdfff) halves.add(String.fromCharCode(k));
+  };
+  for (const s of sources) {
+    for (let i = 0; i < s.length; i += 1) add(s.charCodeAt(i));
+    for (const m of s.matchAll(/\\u(d[89a-f][0-9a-f]{2})/gi)) add(Number.parseInt(m[1], 16));
+  }
+  const narrow = makePool(sources.flatMap(mentionedChars).filter((c) => c.length === 1));
+  return { pool: [...narrow, ...[...halves].slice(0, 100)], wide };
+}
+
 /** Non-ASCII characters written in a regex source, with their neighbours (for ranges). */
 export function mentionedChars(source) {
   const out = new Set();

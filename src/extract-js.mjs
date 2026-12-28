@@ -3,7 +3,7 @@ import { parse } from '@babel/parser';
 const SKIP = new Set(['loc', 'start', 'end', 'extra', 'errors', 'comments', 'tokens', 'leadingComments', 'trailingComments', 'innerComments']);
 
 function pluginSets(file) {
-  const common = ['decorators-legacy', 'explicitResourceManagement'];
+  const common = ['decorators-legacy', 'decoratorAutoAccessors', 'explicitResourceManagement'];
   if (/\.tsx$/.test(file)) return [['typescript', 'jsx', ...common]];
   if (/\.[mc]?ts$/.test(file)) return [['typescript', ...common]];
   return [['jsx', ...common], ['jsx', 'flow', ...common], ['typescript', ...common]];
@@ -62,7 +62,28 @@ function constants(program) {
       if (value !== null) known.set(v.id.name, value);
     }
   }
+  // A name bound a second time anywhere (a parameter, another variable) may not mean this constant.
+  const bound = new Map();
+  if (known.size > 0) for (const name of boundNames(program)) bound.set(name, (bound.get(name) ?? 0) + 1);
+  for (const name of [...known.keys()]) if (bound.get(name) !== 1) known.delete(name);
   return known;
+}
+
+const childrenOf = (n) => Object.entries(n).flatMap(([k, v]) => (SKIP.has(k) || v === null || typeof v !== 'object' ? [] : (Array.isArray(v) ? v : [v]).filter((c) => typeof c?.type === 'string')));
+
+/** Every name that some declaration or parameter introduces. */
+function* boundNames(program) {
+  const stack = [program];
+  while (stack.length > 0) {
+    const n = stack.pop();
+    const patterns = [...(n.params ?? []), n.param, /^(?:VariableDeclarator|(?:Function|Class)(?:Declaration|Expression))$/.test(n.type) ? n.id : null];
+    while (patterns.length > 0) {
+      const p = patterns.pop();
+      if (p?.type === 'Identifier') yield p.name;
+      else if (p) patterns.push(...(p.properties ?? []).map((x) => x.value ?? x), ...(p.elements ?? []), p.argument, p.left, p.parameter);
+    }
+    for (const c of childrenOf(n)) stack.push(c);
+  }
 }
 
 /** Finds every regex in a JavaScript or TypeScript file. */
@@ -94,12 +115,7 @@ export function extractJs(code, file) {
     }
     const name = nameOf(n);
     const inner = name ? [...path, name] : path;
-    const children = [];
-    for (const [k, v] of Object.entries(n)) {
-      if (SKIP.has(k) || v === null || typeof v !== 'object') continue;
-      for (const c of Array.isArray(v) ? v : [v]) if (c && typeof c.type === 'string') children.push([c, inner]);
-    }
-    stack.push(...children.reverse());
+    for (const c of childrenOf(n)) stack.push([c, inner]);
   }
   const byPlace = (a, b) => a.line - b.line || (a.col ?? 0) - (b.col ?? 0);
   return { regexes: regexes.sort(byPlace), dynamic: dynamic.sort(byPlace) };
