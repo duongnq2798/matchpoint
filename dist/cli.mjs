@@ -67506,7 +67506,7 @@ function jsTree(source, flags, pool, wide = []) {
 }
 
 // src/check.mjs
-var JS_FILE = /\.(?:[mc]?js|tsx?)$/i;
+var JS_FILE = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
 var PY_FILE = /\.py$/i;
 var SKIP_DIR = /(?:^|\/)(?:node_modules|vendor|third_party|dist|\.venv|venv|site-packages)\/|^(?:build|out)\//;
 var SKIP_FILE = /\.(?:min|bundle)\.[mc]?js$/i;
