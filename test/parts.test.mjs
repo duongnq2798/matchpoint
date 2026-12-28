@@ -62,3 +62,12 @@ test('hang, slow and fine regexes', async () => {
   assert.equal(slow.verdict, 'slow');
   assert.equal(ok.verdict, 'ok');
 });
+test('highlight.js ab0ed39c: one of several regexes in a place needs a closer match', () => {
+  const olds = [at('(?:[A-Z]+[a-z0-9]+)+', 'NAME'), at('(?:[A-Z]+[a-z0-9]+)+[A-Z]+', 'NAME')];
+  const r = pairRegexes(olds, [at('(?:[A-Z]+[a-z0-9]+)+', 'NAME'), at('[A-Z]+', 'NAME')]);
+  assert.equal(r.pairs.length, 0);
+});
+test('black 0a2560b9: the only regex of a variable pairs even when rewritten', () => {
+  const r = pairRegexes([at('^black([^A-Z0-9._-]+.*)$', 'V')], [at('^black((?:\\s*(?:~=|==|!=|<=|>=|<|>|===)\\s*[A-Za-z0-9*+._-]+)(?:\\s*,\\s*(?:~=|==)\\s*[A-Z]+)*)\\s*$', 'V')]);
+  assert.equal(r.pairs.length, 1);
+});

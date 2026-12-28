@@ -138,14 +138,14 @@ export async function check({ files, testsChanged, budgetMs = 240_000, workers =
   const { pairs, removed, added } = pairRegexes(olds, news);
   for (const r of removed) skip(r.file, null, `removed or replaced, so there is nothing to compare: ${r.source.slice(0, 80)}`);
 
-  const speed = async (now, before) => {
+  const speed = async (now, before, pairedWith = null) => {
     const after = await slowness(now);
     if (RANK[after.verdict] === 0) return;
     let was = 0;
     for (const o of before) was = Math.max(was, RANK[(await slowness(o)).verdict]);
     const known = was >= RANK[after.verdict];
     const level = after.verdict === 'hang' && !known ? 'error' : 'warning';
-    findings.push({ kind: after.verdict, level, known, regex: now, old: before.length === 1 && known ? before[0] : null, attack: after.attack });
+    findings.push({ kind: after.verdict, level, known, regex: now, old: known ? pairedWith : null, attack: after.attack });
   };
   const jobs = [
     ...pairs.map((p) => async () => {
@@ -154,7 +154,7 @@ export async function check({ files, testsChanged, budgetMs = 240_000, workers =
       else if (r.lost.length + r.gained.length > 0) findings.push({ kind: 'match', level: testsChanged ? 'warning' : 'error', regex: p.new, old: p.old, ...r });
       else if (r.span) findings.push({ kind: 'span', level: 'warning', regex: p.new, old: p.old, ...r });
       else if (r.groups.length > 0) findings.push({ kind: 'groups', level: 'notice', regex: p.new, old: p.old, ...r });
-      await speed(p.new, [p.old]);
+      await speed(p.new, [p.old], p.old);
     }),
     ...added.map((n) => () => speed(n, removed.filter((o) => o.file === n.file && o.lang === n.lang))),
   ];

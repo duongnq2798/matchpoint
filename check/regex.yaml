@@ -1,0 +1,22 @@
+# MatchPoint: shows how a pull request's regex edits change what they match.
+# https://github.com/duongnq2798/matchpoint
+version: 1
+environment:
+  packages: [busybox, git, nodejs-24, python-3.13]
+
+checks:
+  matchpoint:
+    description: >-
+      Runs the old and new version of every edited regex (JavaScript, TypeScript, Python)
+      and shows the strings where they differ. Also finds regexes that can hang.
+    script: node .matchpoint/dist/cli.mjs
+    timeout: 6m
+    # Uncomment to report without blocking the merge:
+    # advisory: true
+    inputs:
+      # Chainguard fetches this folder before the check starts, so the check has no network.
+      - path: .matchpoint
+        git:
+          repo: https://github.com/duongnq2798/matchpoint
+          # A full commit id, so the code cannot change until you change this line.
+          ref: RELEASE_COMMIT

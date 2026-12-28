@@ -86,6 +86,11 @@ describe('the rules', { concurrency: 4 }, () => {
     assert.ok(r.notes.some((n) => /^::warning.*it could before this change too/.test(n)), r.out);
     assert.ok(!r.notes.some((n) => /^::error.*can hang/.test(n)));
   });
+  test('a new slow regex does not show an unrelated old one', async () => {
+    const r = await run({ 'a.js': 'export const A = /x+$/;\n' }, { 'a.js': 'export const B = /[\\s,;]+#$/;\n' });
+    assert.match(r.notes[0], /slow on long text \(it was/);
+    assert.doesNotMatch(r.out, /Before/);
+  });
   test('removed or replaced by code: passes and says so', async () => {
     const r = await run({ 'a.js': js('/^a+$/') }, { 'a.js': 'export const X = (s) => s === "a";\n' });
     assert.deepEqual([r.code, r.notes], [0, []]);

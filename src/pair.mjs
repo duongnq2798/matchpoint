@@ -60,7 +60,9 @@ export function pairRegexes(olds, news) {
   for (const key of new Set(added.map(place))) {
     const os = leftOver.filter((o) => place(o) === key);
     const ns = added.filter((n) => place(n) === key);
-    if (os.length === ns.length && os.every((o, i) => score(o, ns[i]) >= 0.3)) os.forEach((o, i) => join(o, ns[i]));
+    // The only regex a place ever held is surely the one that was edited.
+    const alone = olds.filter((o) => place(o) === key).length === 1 && news.filter((n) => place(n) === key).length === 1;
+    if (os.length === ns.length && os.every((o, i) => score(o, ns[i]) >= (alone ? 0.3 : 0.5))) os.forEach((o, i) => join(o, ns[i]));
   }
   const greedy = (allowed, least) => {
     const options = [];

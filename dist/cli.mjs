@@ -15264,7 +15264,8 @@ function pairRegexes(olds, news) {
   for (const key of new Set(added.map(place))) {
     const os2 = leftOver.filter((o) => place(o) === key);
     const ns = added.filter((n10) => place(n10) === key);
-    if (os2.length === ns.length && os2.every((o, i) => score(o, ns[i]) >= 0.3)) os2.forEach((o, i) => join(o, ns[i]));
+    const alone = olds.filter((o) => place(o) === key).length === 1 && news.filter((n10) => place(n10) === key).length === 1;
+    if (os2.length === ns.length && os2.every((o, i) => score(o, ns[i]) >= (alone ? 0.3 : 0.5))) os2.forEach((o, i) => join(o, ns[i]));
   }
   const greedy = (allowed, least) => {
     const options = [];
@@ -67527,14 +67528,14 @@ async function check({ files, testsChanged, budgetMs = 24e4, workers = 2 }) {
   for (const d10 of dynamicNow) if (!dynamicBefore.has(d10.text)) skip(d10.file, d10.line, "built from a value that is not fixed in the code");
   const { pairs, removed, added } = pairRegexes(olds, news);
   for (const r10 of removed) skip(r10.file, null, `removed or replaced, so there is nothing to compare: ${r10.source.slice(0, 80)}`);
-  const speed = async (now, before) => {
+  const speed = async (now, before, pairedWith = null) => {
     const after = await slowness(now);
     if (RANK[after.verdict] === 0) return;
     let was = 0;
     for (const o of before) was = Math.max(was, RANK[(await slowness(o)).verdict]);
     const known = was >= RANK[after.verdict];
     const level = after.verdict === "hang" && !known ? "error" : "warning";
-    findings.push({ kind: after.verdict, level, known, regex: now, old: before.length === 1 && known ? before[0] : null, attack: after.attack });
+    findings.push({ kind: after.verdict, level, known, regex: now, old: known ? pairedWith : null, attack: after.attack });
   };
   const jobs = [
     ...pairs.map((p) => async () => {
@@ -67543,7 +67544,7 @@ async function check({ files, testsChanged, budgetMs = 24e4, workers = 2 }) {
       else if (r10.lost.length + r10.gained.length > 0) findings.push({ kind: "match", level: testsChanged ? "warning" : "error", regex: p.new, old: p.old, ...r10 });
       else if (r10.span) findings.push({ kind: "span", level: "warning", regex: p.new, old: p.old, ...r10 });
       else if (r10.groups.length > 0) findings.push({ kind: "groups", level: "notice", regex: p.new, old: p.old, ...r10 });
-      await speed(p.new, [p.old]);
+      await speed(p.new, [p.old], p.old);
     }),
     ...added.map((n10) => () => speed(n10, removed.filter((o) => o.file === n10.file && o.lang === n10.lang)))
   ];
