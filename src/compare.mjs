@@ -44,15 +44,20 @@ function compile(tree) {
   return { nodes, start: build(tree, accept) };
 }
 
-/** Groups pool characters that no part of either regex can tell apart. */
-function classes(machines, pool) {
-  const sets = [];
-  for (const { nodes } of machines) for (const n of nodes) if (n.m) sets.push(n.m);
-  const unique = [...new Map(sets.map((s) => [[...s].join(), s])).values()];
+/** Groups pool characters that no part of any of the regexes can tell apart. */
+export function charGroups(trees, pool) {
+  const lists = new Set();
+  const walk = (n) => {
+    if (n.m) lists.add(n.m);
+    for (const x of n.xs ?? (n.x ? [n.x] : [])) walk(x);
+  };
+  trees.forEach(walk);
+  const unique = [...new Map([...lists].map((m) => [m.join(), new Set(m)])).values()];
   const groups = new Map();
   pool.forEach((_, i) => {
     const key = unique.map((s) => (s.has(i) ? 1 : 0)).join('');
-    if (!groups.has(key)) groups.set(key, i);
+    if (groups.has(key)) groups.get(key).push(i);
+    else groups.set(key, [i]);
   });
   return [...groups.values()];
 }
@@ -91,7 +96,7 @@ export function compareTrees(a, b, pool, opts = {}) {
   const { anchorA = false, anchorB = false, wanted = 40, budgetMs = 4000 } = opts;
   const A = compile(a);
   const B = compile(b);
-  const reps = classes([A, B], pool);
+  const reps = charGroups([a, b], pool).map((g) => g[0]);
   const prevSets = [A, B].flatMap(({ nodes }) => nodes.filter((n) => n.side === 'prev').map((n) => n.m));
   const prevKey = (p) => (p === -1 ? '^' : prevSets.map((s) => (s.has(p) ? 1 : 0)).join(''));
 

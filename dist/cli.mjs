@@ -42,14 +42,19 @@ function compile(tree) {
   const accept = add({ accept: true });
   return { nodes, start: build(tree, accept) };
 }
-function classes(machines, pool) {
-  const sets = [];
-  for (const { nodes } of machines) for (const n10 of nodes) if (n10.m) sets.push(n10.m);
-  const unique = [...new Map(sets.map((s) => [[...s].join(), s])).values()];
+function charGroups(trees, pool) {
+  const lists = /* @__PURE__ */ new Set();
+  const walk = (n10) => {
+    if (n10.m) lists.add(n10.m);
+    for (const x2 of n10.xs ?? (n10.x ? [n10.x] : [])) walk(x2);
+  };
+  trees.forEach(walk);
+  const unique = [...new Map([...lists].map((m10) => [m10.join(), new Set(m10)])).values()];
   const groups = /* @__PURE__ */ new Map();
   pool.forEach((_10, i) => {
     const key = unique.map((s) => s.has(i) ? 1 : 0).join("");
-    if (!groups.has(key)) groups.set(key, i);
+    if (groups.has(key)) groups.get(key).push(i);
+    else groups.set(key, [i]);
   });
   return [...groups.values()];
 }
@@ -80,7 +85,7 @@ function compareTrees(a, b, pool, opts = {}) {
   const { anchorA = false, anchorB = false, wanted = 40, budgetMs = 4e3 } = opts;
   const A = compile(a);
   const B10 = compile(b);
-  const reps = classes([A, B10], pool);
+  const reps = charGroups([a, b], pool).map((g) => g[0]);
   const prevSets = [A, B10].flatMap(({ nodes }) => nodes.filter((n10) => n10.side === "prev").map((n10) => n10.m));
   const prevKey = (p) => p === -1 ? "^" : prevSets.map((s) => s.has(p) ? 1 : 0).join("");
   const lost = [];
@@ -15244,6 +15249,67 @@ function extractJs(code3, file) {
   }
   const byPlace = (a, b) => a.line - b.line || (a.col ?? 0) - (b.col ?? 0);
   return { regexes: regexes.sort(byPlace), dynamic: dynamic.sort(byPlace) };
+}
+
+// src/examples.mjs
+var MAX_EXAMPLES = 3;
+var MAX_VARIANTS = 60;
+var SHORT_LIST = 4;
+var unprintable = (s) => (s.match(/[^ -~]/g) ?? []).length;
+var byReadability = (a, b) => unprintable(a) - unprintable(b) || a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
+function exampleTools(groups) {
+  const names = /* @__PURE__ */ new Map();
+  const choices = /* @__PURE__ */ new Map();
+  for (const group2 of groups) {
+    const members = new Set(group2);
+    const fold = (c) => members.has(c.toLowerCase()) ? c.toLowerCase() : c;
+    const list2 = [...new Set(group2.map(fold))];
+    const short = list2.length <= SHORT_LIST;
+    for (const c of group2) {
+      names.set(c, short ? fold(c) : list2[0]);
+      if (short && list2.length > 1) choices.set(c, list2.filter((x2) => x2 !== fold(c)));
+    }
+  }
+  const variants = (strings) => {
+    const out = /* @__PURE__ */ new Set();
+    for (const s of strings) {
+      const cs2 = [...s];
+      cs2.forEach((c, i) => {
+        for (const other of choices.get(c) ?? []) {
+          const v10 = [...cs2.slice(0, i), other, ...cs2.slice(i + 1)].join("");
+          if (out.size < MAX_VARIANTS && v10.isWellFormed()) out.add(v10);
+        }
+      });
+    }
+    return [...out];
+  };
+  const odd = (s) => [...s].filter((c) => (names.get(c) ?? c) !== c).length;
+  const byPlainness = (a, b) => unprintable(a) - unprintable(b) || a.length - b.length || odd(a) - odd(b) || byReadability(a, b);
+  const pairsIn = (s) => {
+    const cs2 = ["start", ...[...s].map((c) => names.get(c) ?? c), "end"];
+    return new Set(cs2.slice(1).map((c, i) => `${cs2[i]} ${c}`));
+  };
+  const pickExamples = (found) => {
+    const all = new Set(found.map((f) => f.s));
+    const padded = ({ s, at: [from, to2] }) => to2 - from < s.length && all.has(s.slice(from, to2));
+    const left = found.filter((f) => !padded(f)).map((f) => f.s).sort(byPlainness).map((s) => ({ s, pairs: pairsIn(s) }));
+    const seen = /* @__PURE__ */ new Set();
+    const picked = [];
+    while (picked.length < MAX_EXAMPLES) {
+      let best = null;
+      for (const x2 of left) {
+        const fresh = [...x2.pairs].filter((p) => !seen.has(p)).length / x2.pairs.size;
+        const rank = fresh >= 0.5 ? 2 : fresh > 0 ? 1 : 0;
+        if (rank > (best?.rank ?? 0)) best = { ...x2, rank };
+        if (rank === 2) break;
+      }
+      if (!best) break;
+      picked.push(best.s);
+      for (const p of best.pairs) seen.add(p);
+    }
+    return picked;
+  };
+  return { variants, pickExamples };
 }
 
 // src/pair.mjs
@@ -67532,14 +67598,6 @@ function makeTrees(regexes) {
   });
   return { pool, trees };
 }
-var unprintable = (s) => (s.match(/[^ -~]/g) ?? []).length;
-var shape = (s) => s.replace(new RegExp("\\p{L}+", "gu"), "a").replace(new RegExp("\\p{N}+", "gu"), "1").replace(/(.)\1+/g, "$1");
-function pickExamples(strings) {
-  const sorted = [...strings].sort((a, b) => unprintable(a) - unprintable(b) || a.length - b.length || (a < b ? -1 : 1));
-  const byShape = /* @__PURE__ */ new Map();
-  for (const s of sorted) if (!byShape.has(shape(s))) byShape.set(shape(s), s);
-  return [...byShape.values()].slice(0, 3);
-}
 var spans = (ms2) => JSON.stringify(ms2.map(([a, b]) => [a, b]));
 async function compare({ old, new: now }) {
   const { pool, trees } = makeTrees([old, now]);
@@ -67553,8 +67611,9 @@ async function compare({ old, new: now }) {
   } catch (e10) {
     if (e10.constructor.name !== "TooLarge") throw e10;
   }
+  const { variants, pickExamples } = exampleTools(charGroups([a.tree, b.tree], pool).map((g) => g.map((i) => pool[i])));
   const rng = seeded(1);
-  const strings = [.../* @__PURE__ */ new Set(["", ...found.lost, ...found.gained, ...sampleStrings(a.tree, pool, rng, 60), ...sampleStrings(b.tree, pool, rng, 60)])];
+  const strings = [.../* @__PURE__ */ new Set(["", ...found.lost, ...found.gained, ...variants(found.lost), ...variants(found.gained), ...sampleStrings(a.tree, pool, rng, 60), ...sampleStrings(b.tree, pool, rng, 60)])];
   const long = [.../* @__PURE__ */ new Set([...limitStrings(a.tree, pool, rng), ...limitStrings(b.tree, pool, rng)])];
   const [x2, y10, lx2, ly2] = await runAll(old.lang, [strings, ...long.length > 0 ? [long] : []].flatMap((s) => [{ ...old, strings: s }, { ...now, strings: s }]), { limitMs: 3e3 });
   if (x2.timeout || y10.timeout) return { skipped: `the ${y10.timeout ? "new" : "old"} regex ran too long on a short string` };
@@ -67568,12 +67627,12 @@ async function compare({ old, new: now }) {
   const counted = (r10, ms2) => gChanged && !isGlobal(r10) ? ms2.slice(0, 1) : ms2;
   all.forEach((s, i) => {
     const [p, q] = [counted(old, xs2[i]), counted(now, ys2[i])];
-    if (p.length > 0 && q.length === 0) out.lost.push(s);
-    else if (p.length === 0 && q.length > 0) out.gained.push(s);
+    if (p.length > 0 && q.length === 0) out.lost.push({ s, at: p[0] });
+    else if (p.length === 0 && q.length > 0) out.gained.push({ s, at: q[0] });
     else if (spans(p) !== spans(q)) out.spans.push({ s, before: p.map(([u, v10]) => [u, v10]), after: q.map(([u, v10]) => [u, v10]) });
-    else if (JSON.stringify(p) !== JSON.stringify(q)) out.groups.push(s);
+    else if (JSON.stringify(p) !== JSON.stringify(q)) out.groups.push({ s, at: p[0] });
   });
-  out.spans.sort((m10, n10) => unprintable(m10.s) - unprintable(n10.s) || m10.s.length - n10.s.length);
+  out.spans.sort((m10, n10) => byReadability(m10.s, n10.s));
   return {
     lost: pickExamples(out.lost),
     gained: pickExamples(out.gained),

@@ -183,6 +183,39 @@ describe('scripts, docs and setup.py only warn', { concurrency: 4 }, () => {
   });
 });
 
+describe('the examples shown', { concurrency: 4 }, () => {
+  const examples = async (before, now, ext = 'js') => {
+    const code = (x) => (ext === 'py' ? `import re\nX = re.compile(${x})\n` : js(x));
+    const r = await run({ [`a.${ext}`]: code(before) }, { [`a.${ext}`]: code(now) });
+    const of = (label) => r.notes[0]?.match(new RegExp(`${label}: (.*?)(?:%0A|$)`))?.[1] ?? '';
+    return { lost: of('Matched before, not now'), gained: of('Did not match before, does now') };
+  };
+  test('every kind of loss is shown, not three forms of one', async () => {
+    const d = await examples('/\\.(?:[mc]?[jt]s|[jt]sx)$/i', '/\\.(?:[mc]?js|tsx?)$/i');
+    assert.deepEqual(d, { lost: '".cts", ".jsx", ".mts"', gained: '' });
+  });
+  test('different words are different examples', async () => {
+    assert.equal((await examples('/^(?:get|post|put|delete)$/', '/^get$/')).lost, '"put", "post", "delete"');
+    assert.equal((await examples('/^cat$/', '/^(?:cat|dog|bird)$/')).gained, '"dog", "bird"');
+  });
+  test('a short list of characters is spelled out', async () => {
+    assert.match((await examples('/^[+-]?\\d+$/', '/^\\d+$/')).lost, /^"\+1", "-1"/);
+  });
+  test('characters of a large set count as one example', async () => {
+    assert.equal((await examples('/^[a-z\\d]$/', '/^\\d$/')).lost, '"a"');
+  });
+  test('extra text around a match is not a new example', async () => {
+    assert.equal((await examples('/\\.jsx?$/', '/\\.js$/')).lost, '".jsx"');
+    assert.equal((await examples("r'\\.pyi?$'", "r'\\.py$'", 'py')).lost, '".pyi"');
+  });
+  test('text around a match is kept when it makes the difference', async () => {
+    assert.match((await examples('/cat/', '/\\bcat\\b/')).lost, /^"\wcat", "cat\w"/);
+  });
+  test('both ends of a length limit are shown', async () => {
+    assert.equal((await examples('/^\\d+$/', '/^\\d{2,3}$/')).lost, '"1", "1111"');
+  });
+});
+
 describe('found in review', { concurrency: 4 }, () => {
   test('a repository without JavaScript or Python passes quietly', async () => {
     const r = await run({ 'main.go': 'package main\n' }, { 'main.go': 'package main // x\n', 'a.yml': 'x: 1\n' });

@@ -1,5 +1,6 @@
-import { compareTrees, limitStrings, sampleStrings, seeded } from './compare.mjs';
+import { charGroups, compareTrees, limitStrings, sampleStrings, seeded } from './compare.mjs';
 import { extractJs } from './extract-js.mjs';
+import { byReadability, exampleTools } from './examples.mjs';
 import { pairRegexes } from './pair.mjs';
 import { makePool, makeUnitPool, mentionedChars } from './pool.mjs';
 import { askPython, findPython, runAll } from './run.mjs';
@@ -40,17 +41,6 @@ function makeTrees(regexes) {
   return { pool, trees };
 }
 
-const unprintable = (s) => (s.match(/[^ -~]/g) ?? []).length;
-const shape = (s) => s.replace(/\p{L}+/gu, 'a').replace(/\p{N}+/gu, '1').replace(/(.)\1+/g, '$1');
-
-/** Up to three short strings that look different from each other. */
-function pickExamples(strings) {
-  const sorted = [...strings].sort((a, b) => unprintable(a) - unprintable(b) || a.length - b.length || (a < b ? -1 : 1));
-  const byShape = new Map();
-  for (const s of sorted) if (!byShape.has(shape(s))) byShape.set(shape(s), s);
-  return [...byShape.values()].slice(0, 3);
-}
-
 const spans = (ms) => JSON.stringify(ms.map(([a, b]) => [a, b]));
 
 /** Runs old and new on many strings and says how their results differ. */
@@ -66,8 +56,9 @@ async function compare({ old, new: now }) {
   } catch (e) {
     if (e.constructor.name !== 'TooLarge') throw e;
   }
+  const { variants, pickExamples } = exampleTools(charGroups([a.tree, b.tree], pool).map((g) => g.map((i) => pool[i])));
   const rng = seeded(1);
-  const strings = [...new Set(['', ...found.lost, ...found.gained, ...sampleStrings(a.tree, pool, rng, 60), ...sampleStrings(b.tree, pool, rng, 60)])];
+  const strings = [...new Set(['', ...found.lost, ...found.gained, ...variants(found.lost), ...variants(found.gained), ...sampleStrings(a.tree, pool, rng, 60), ...sampleStrings(b.tree, pool, rng, 60)])];
   const long = [...new Set([...limitStrings(a.tree, pool, rng), ...limitStrings(b.tree, pool, rng)])];
   const [x, y, lx, ly] = await runAll(old.lang, [strings, ...(long.length > 0 ? [long] : [])].flatMap((s) => [{ ...old, strings: s }, { ...now, strings: s }]), { limitMs: 3000 });
   if (x.timeout || y.timeout) return { skipped: `the ${y.timeout ? 'new' : 'old'} regex ran too long on a short string` };
@@ -84,12 +75,12 @@ async function compare({ old, new: now }) {
   const counted = (r, ms) => (gChanged && !isGlobal(r) ? ms.slice(0, 1) : ms);
   all.forEach((s, i) => {
     const [p, q] = [counted(old, xs[i]), counted(now, ys[i])];
-    if (p.length > 0 && q.length === 0) out.lost.push(s);
-    else if (p.length === 0 && q.length > 0) out.gained.push(s);
+    if (p.length > 0 && q.length === 0) out.lost.push({ s, at: p[0] });
+    else if (p.length === 0 && q.length > 0) out.gained.push({ s, at: q[0] });
     else if (spans(p) !== spans(q)) out.spans.push({ s, before: p.map(([u, v]) => [u, v]), after: q.map(([u, v]) => [u, v]) });
-    else if (JSON.stringify(p) !== JSON.stringify(q)) out.groups.push(s);
+    else if (JSON.stringify(p) !== JSON.stringify(q)) out.groups.push({ s, at: p[0] });
   });
-  out.spans.sort((m, n) => unprintable(m.s) - unprintable(n.s) || m.s.length - n.s.length);
+  out.spans.sort((m, n) => byReadability(m.s, n.s));
   return {
     lost: pickExamples(out.lost),
     gained: pickExamples(out.gained),
