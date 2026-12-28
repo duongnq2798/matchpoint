@@ -26,7 +26,7 @@ jobs:
       - name: The bundle in dist/ matches the source
         run: npm run build && git diff --exit-code
   bundle-on-wolfi:
-    # The same system and packages as the check in check/regex.yaml, without node_modules.
+    # The same system and packages as the check in .chainguard/ci/regex.yaml, without node_modules.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

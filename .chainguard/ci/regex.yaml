@@ -19,4 +19,4 @@ checks:
         git:
           repo: https://github.com/duongnq2798/matchpoint
           # A full commit id, so the code cannot change until you change this line.
-          ref: RELEASE_COMMIT
+          ref: 47958832135d927b2b97df441918631c377b50fc

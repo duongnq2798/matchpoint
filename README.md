@@ -23,7 +23,7 @@ A regex edit is one line in a diff, and few reviewers can say what it changed. A
 
 ## Add it to your repository
 
-1. Copy [`check/regex.yaml`](check/regex.yaml) into your repository:
+1. Copy [`.chainguard/ci/regex.yaml`](.chainguard/ci/regex.yaml) into your repository:
    - as `.chainguard/regex.yaml` if you already have a `.chainguard/ci.yaml`;
    - as `.chainguard/ci/regex.yaml` if you don't.
 2. Open a pull request.
